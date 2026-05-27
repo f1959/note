@@ -140,6 +140,7 @@ Quick checklist:
   - Password is automatic and equals your ID (`abc`).
 - If you enter admin ID/email, enter admin password in the popup.
 - Click **+ New note** to create notes.
+- Click **선택하기** in sidebar, choose multiple notes, then click **선택 삭제** for bulk delete.
 - Edit note title + text.
 - Click **Copy all** to copy all text in the current note body.
 - Click **Commit changes**.

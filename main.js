@@ -57,6 +57,8 @@ const logoutBtn = document.getElementById('logoutBtn');
 const appStatus = document.getElementById('appStatus');
 const commitList = document.getElementById('commitList');
 const newNoteBtn = document.getElementById('newNoteBtn');
+const toggleSelectModeBtn = document.getElementById('toggleSelectModeBtn');
+const bulkDeleteBtn = document.getElementById('bulkDeleteBtn');
 const adminPanel = document.getElementById('adminPanel');
 const adminCommitList = document.getElementById('adminCommitList');
 const adminDeleteList = document.getElementById('adminDeleteList');
@@ -87,6 +89,8 @@ let adminCommitsCursor = null;
 let adminDeletesCursor = null;
 let adminCommitsHasMore = true;
 let adminDeletesHasMore = true;
+let noteSelectionMode = false;
+let selectedNoteIds = new Set();
 
 const ADMIN_IDS = ADMIN_EMAILS.map((email) => email.split('@')[0].toLowerCase());
 const ADMIN_PAGE_SIZE = 10;
@@ -143,21 +147,58 @@ function renderNotes() {
   notes.forEach((note) => {
     const li = document.createElement('li');
     li.className = note.id === selectedNoteId ? 'active' : '';
+    if (selectedNoteIds.has(note.id)) li.classList.add('selected');
 
-    const updatedAtText = note.updatedAt
-      ? new Date(note.updatedAt).toLocaleString()
-      : 'just now';
+    const noteItemMain = document.createElement('div');
+    noteItemMain.className = 'noteItemMain';
+    if (noteSelectionMode) {
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = selectedNoteIds.has(note.id);
+      checkbox.addEventListener('click', (event) => {
+        event.stopPropagation();
+      });
+      checkbox.addEventListener('change', (event) => {
+        if (event.target.checked) selectedNoteIds.add(note.id);
+        else selectedNoteIds.delete(note.id);
+        updateSelectModeUi();
+        renderNotes();
+      });
+      noteItemMain.appendChild(checkbox);
+    }
 
+    const updatedAtText = note.updatedAt ? new Date(note.updatedAt).toLocaleString() : 'just now';
     const titleWrap = document.createElement('div');
     titleWrap.innerHTML = `<strong>${note.title || 'Untitled note'}</strong><small>${updatedAtText}</small>`;
-
-    li.appendChild(titleWrap);
+    noteItemMain.appendChild(titleWrap);
+    li.appendChild(noteItemMain);
     li.addEventListener('click', () => {
+      if (noteSelectionMode) {
+        if (selectedNoteIds.has(note.id)) selectedNoteIds.delete(note.id);
+        else selectedNoteIds.add(note.id);
+        updateSelectModeUi();
+        renderNotes();
+        return;
+      }
       selectNote(note.id);
     });
 
     noteList.appendChild(li);
   });
+}
+
+function updateSelectModeUi() {
+  if (noteSelectionMode) {
+    toggleSelectModeBtn.textContent = '선택 취소';
+    bulkDeleteBtn.classList.remove('hidden');
+    bulkDeleteBtn.textContent = `선택 삭제 (${selectedNoteIds.size})`;
+    bulkDeleteBtn.disabled = selectedNoteIds.size === 0;
+  } else {
+    toggleSelectModeBtn.textContent = '선택하기';
+    bulkDeleteBtn.classList.add('hidden');
+    bulkDeleteBtn.disabled = true;
+    selectedNoteIds.clear();
+  }
 }
 
 function byUpdatedDesc(a, b) {
@@ -435,6 +476,37 @@ async function deleteCurrentNote() {
   setStatus('Note deleted.');
 }
 
+async function deleteSelectedNotes() {
+  if (!selectedNoteIds.size) return;
+  const ids = Array.from(selectedNoteIds);
+  const titleMap = new Map(notes.map((n) => [n.id, n.title || 'Untitled note']));
+  const ok = window.confirm(`선택한 노트 ${ids.length}개를 삭제할까요?`);
+  if (!ok) return;
+
+  for (const noteId of ids) {
+    await addDoc(collection(db, 'audit_logs'), {
+      type: 'note_deleted',
+      noteId,
+      noteTitle: titleMap.get(noteId) || 'Untitled note',
+      actorUid: getUser()?.uid || null,
+      actorEmail: getUser()?.email || null,
+      deletedContent: (notes.find((n) => n.id === noteId)?.content) || '',
+      deletedAt: serverTimestamp()
+    });
+    await deleteDoc(doc(db, 'notes', noteId));
+  }
+
+  noteSelectionMode = false;
+  selectedNoteIds.clear();
+  updateSelectModeUi();
+  await loadNotesAfterBulkDelete();
+  setStatus(`노트 ${ids.length}개를 삭제했습니다.`);
+}
+
+async function loadNotesAfterBulkDelete() {
+  await new Promise((resolve) => setTimeout(resolve, 150));
+}
+
 function showAdminPanel() {
   adminPanel.classList.remove('hidden');
 }
@@ -700,6 +772,19 @@ adminDeletesRefreshBtn.addEventListener('click', () => {
 adminDeletesMoreBtn.addEventListener('click', () => {
   loadMoreAdminDeletes(false);
 });
+toggleSelectModeBtn.addEventListener('click', () => {
+  noteSelectionMode = !noteSelectionMode;
+  if (!noteSelectionMode) selectedNoteIds.clear();
+  updateSelectModeUi();
+  renderNotes();
+});
+bulkDeleteBtn.addEventListener('click', async () => {
+  try {
+    await deleteSelectedNotes();
+  } catch (err) {
+    setStatus(toKoreanErrorMessage(err), true);
+  }
+});
 
 detailModalCloseBtn.addEventListener('click', closeDetailModal);
 detailModalDownloadBtn.addEventListener('click', () => {
@@ -765,6 +850,7 @@ onAuthStateChanged(auth, async (user) => {
       startNotesListener();
     }
     startAdminListeners();
+    updateSelectModeUi();
 
     showApp();
     setStatus('Connected.');
