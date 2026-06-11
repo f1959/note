@@ -6,63 +6,321 @@
     <title>Shared Firebase Notes</title>
     <style>
       :root {
-        font-family:
-          "Pretendard Variable",
-          "Pretendard",
-          "Noto Sans KR",
-          "Apple SD Gothic Neo",
-          "Malgun Gothic",
-          "Inter",
-          system-ui,
-          -apple-system,
-          "Segoe UI",
-          Roboto,
-          Arial,
+        --bg: #212121;
+        --surface: #2b2b2b;
+        --surface-2: #303030;
+        --surface-3: #3a3a3a;
+        --card: #2b2b2b;
+        --card-hover: #303030;
+        --border: #444444;
+        --border-soft: #3a3a3a;
+        --text: #ececec;
+        --text-muted: #b4b4b4;
+        --text-subtle: #8f8f8f;
+        --accent: #10a37f;
+        --accent-hover: #0e8f70;
+        --accent-soft: #123f35;
+        --danger: #ef4444;
+        --warning: #f59e0b;
+        --success: #10a37f;
+        --code-bg: #0d1117;
+        --code-surface: #161b22;
+        --code-border: #30363d;
+        --code-text: #e6edf3;
+        --code-muted: #8b949e;
+        --radius-sm: 8px;
+        --radius-md: 12px;
+        --radius-lg: 20px;
+        --radius-pill: 999px;
+        --font-sans: system-ui, -apple-system, BlinkMacSystemFont,
+          "SF Pro Text", "Segoe UI", Roboto,
+          "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic",
           sans-serif;
-        color: #ececf1;
+        --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco,
+          Consolas, "Liberation Mono", monospace;
+
+        color: var(--text);
+        font-family: var(--font-sans);
+        color-scheme: dark;
       }
-      body { margin: 0; background: #202123; }
-      .container { max-width: 1180px; margin: 28px auto; padding: 0 16px; }
+
+      * { box-sizing: border-box; }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
+
+      .container {
+        max-width: 1180px;
+        margin: 28px auto;
+        padding: 0 16px;
+      }
+
+      .card,
+      .panel,
+      .adminPanel,
+      .modalCard {
+        background: var(--card);
+        border: 1px solid var(--border-soft);
+        border-radius: var(--radius-lg);
+      }
+
       .card {
-        background: #343541;
-        border: 1px solid #4a4b58;
-        border-radius: 14px;
-        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
-        padding: 18px;
+        padding: 20px;
       }
-      h1, h2, h3 { margin: 0 0 10px; }
+
+      h1,
+      h2,
+      h3 {
+        margin: 0 0 10px;
+        color: var(--text);
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+
+      h1 { font-size: 1.35rem; }
+      h3 { font-size: 1rem; }
+
       .hidden { display: none; }
-      .row { display: flex; gap: 10px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
-      input, textarea, button {
-        border: 1px solid #565869;
-        border-radius: 10px;
+
+      .row {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        margin-top: 12px;
+        flex-wrap: wrap;
+      }
+
+      input,
+      textarea,
+      select {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
         padding: 10px 12px;
+        font: inherit;
         font-size: 0.92rem;
+        outline: none;
+        transition: border-color 120ms ease, background-color 120ms ease;
       }
-      input, textarea {
-        color: #ececf1;
-        background: #40414f;
+
+      input:focus,
+      textarea:focus,
+      select:focus {
+        border-color: var(--accent);
+        background: var(--surface-2);
       }
-      button { background: #10a37f; color: #ffffff; border-color: #10a37f; cursor: pointer; }
-      button.secondary { background: #40414f; color: #ececf1; border-color: #565869; }
-      button.danger { background: #ef4444; border-color: #ef4444; }
-      textarea { width: 100%; min-height: 420px; box-sizing: border-box; resize: vertical; }
-      .status { font-size: 0.9rem; color: #c5c5d2; }
-      #loginCard { max-width: 430px; margin: 90px auto; }
-      .appGrid { display: grid; grid-template-columns: 300px 1fr; gap: 14px; }
-      .panel { border: 1px solid #4a4b58; border-radius: 12px; padding: 12px; background: #2f303a; }
-      .noteList { list-style: none; padding: 0; margin: 0; max-height: 460px; overflow: auto; }
-      .noteList li { display: flex; justify-content: space-between; gap: 8px; padding: 8px; border-radius: 8px; cursor: pointer; }
-      .noteList li.active { background: #40414f; }
-      .noteList li.selected { outline: 1px solid #10a37f; }
-      .noteItemMain { display: flex; align-items: center; gap: 8px; width: 100%; }
-      .noteList small { color: #c5c5d2; display: block; }
-      .commits { margin-top: 12px; border-top: 1px solid #4a4b58; padding-top: 12px; }
-      .commits ul { list-style: none; margin: 0; padding: 0; }
-      .commits li { margin: 8px 0; font-size: 0.9rem; color: #ececf1; }
-      .adminPanel { margin-top: 14px; border: 1px solid #4a4b58; border-radius: 12px; padding: 12px; background: #2f303a; }
-      .adminGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-      .pager { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+
+      input::placeholder,
+      textarea::placeholder {
+        color: var(--text-subtle);
+      }
+
+      input[type="checkbox"] {
+        width: 16px;
+        height: 16px;
+        accent-color: var(--accent);
+      }
+
+      button {
+        font-family: var(--font-sans);
+        border-radius: var(--radius-pill);
+        border: 1px solid transparent;
+        padding: 9px 14px;
+        font-size: 0.9rem;
+        font-weight: 500;
+        cursor: pointer;
+        background: var(--accent);
+        color: #ffffff;
+        transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+      }
+
+      button:hover { background: var(--accent-hover); }
+      button:disabled { cursor: not-allowed; opacity: 0.45; }
+
+      button.secondary {
+        background: var(--surface-2);
+        color: var(--text);
+        border-color: var(--border);
+      }
+
+      button.secondary:hover {
+        background: var(--surface-3);
+      }
+
+      button.danger {
+        background: transparent;
+        color: #fecaca;
+        border-color: rgba(239, 68, 68, 0.55);
+      }
+
+      button.danger:hover {
+        background: rgba(239, 68, 68, 0.14);
+        border-color: var(--danger);
+      }
+
+      .button-primary {
+        background: var(--text);
+        color: var(--bg);
+      }
+
+      .button-primary:hover { background: #ffffff; }
+
+      .button-secondary {
+        background: var(--surface-2);
+        color: var(--text);
+        border-color: var(--border);
+      }
+
+      .button-secondary:hover { background: var(--surface-3); }
+
+      .button-accent {
+        background: var(--accent);
+        color: #ffffff;
+      }
+
+      .button-accent:hover { background: var(--accent-hover); }
+
+      textarea {
+        width: 100%;
+        min-height: 420px;
+        resize: vertical;
+        line-height: 1.55;
+      }
+
+      pre,
+      code,
+      #detailModalContent {
+        font-family: var(--font-mono);
+      }
+
+      pre {
+        background: var(--code-bg);
+        color: var(--code-text);
+        border: 1px solid var(--code-border);
+        border-radius: var(--radius-md);
+        padding: 14px;
+        overflow: auto;
+      }
+
+      code {
+        color: var(--code-text);
+        background: var(--code-surface);
+        border: 1px solid var(--code-border);
+        border-radius: var(--radius-sm);
+        padding: 0.1em 0.35em;
+      }
+
+      .status {
+        font-size: 0.9rem;
+        color: var(--text-muted);
+      }
+
+      #loginCard {
+        max-width: 430px;
+        margin: 90px auto;
+      }
+
+      .appGrid {
+        display: grid;
+        grid-template-columns: 300px 1fr;
+        gap: 14px;
+      }
+
+      .panel,
+      .adminPanel {
+        padding: 14px;
+      }
+
+      .noteList {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        max-height: 460px;
+        overflow: auto;
+      }
+
+      .noteList li {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 9px;
+        border-radius: var(--radius-md);
+        cursor: pointer;
+        color: var(--text-muted);
+      }
+
+      .noteList li:hover {
+        background: var(--card-hover);
+        color: var(--text);
+      }
+
+      .noteList li.active {
+        background: var(--surface-2);
+        color: var(--text);
+      }
+
+      .noteList li.selected {
+        outline: 1px solid var(--accent);
+        background: var(--accent-soft);
+      }
+
+      .noteItemMain {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+      }
+
+      .noteList small {
+        color: var(--text-subtle);
+        display: block;
+      }
+
+      .commits {
+        margin-top: 12px;
+        border-top: 1px solid var(--border-soft);
+        padding-top: 12px;
+      }
+
+      .commits ul {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+
+      .commits li {
+        margin: 8px 0;
+        padding: 8px 0;
+        font-size: 0.9rem;
+        color: var(--text-muted);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+      }
+
+      .adminPanel {
+        margin-top: 14px;
+      }
+
+      .adminGrid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+
+      .pager {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        margin-top: 8px;
+      }
+
       .modal {
         position: fixed;
         inset: 0;
@@ -72,15 +330,21 @@
         justify-content: center;
         z-index: 1000;
       }
+
       .modal.hidden { display: none; }
+
       .modalCard {
-        width: min(420px, calc(100vw - 32px));
-        background: #2f303a;
-        border: 1px solid #4a4b58;
-        border-radius: 12px;
-        padding: 14px;
+        width: min(520px, calc(100vw - 32px));
+        padding: 16px;
       }
-      ::placeholder { color: #b4b4c6; }
+
+      #detailModalContent {
+        min-height: 260px;
+        background: var(--code-bg);
+        color: var(--code-text);
+        border-color: var(--code-border);
+      }
+
       @media (max-width: 900px) {
         .appGrid { grid-template-columns: 1fr; }
         .adminGrid { grid-template-columns: 1fr; }
