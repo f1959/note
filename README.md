@@ -147,6 +147,19 @@ Quick checklist:
 - See recent commits for the selected note.
 - Click **Delete note** if needed.
 
+## Editing in multiple tabs
+
+- The editor keeps unsaved titles, text and commit messages per note in the current tab. Save your work before refreshing, closing the tab or signing out.
+- When a different version of the current note arrives while you are editing, the editor keeps your draft and asks before overwriting the received version. Changes that have not reached this tab yet cannot trigger a warning.
+- If another tab deletes a note with unsaved edits, copy the draft into a new note before leaving. Deleting this local draft discards the copy in this tab.
+- Each deletion and its history entry are written together. For bulk deletion, notes are processed one at a time.
+
+## Local checks
+
+GitHub Pages uses the root `index.html` and `main.js`. The Node server serves a separate editor from `public/`.
+
+Use Node.js 24.15 or newer in the 24.x line and pnpm. Run `pnpm install --frozen-lockfile`, `pnpm run check`, then `pnpm test`. Tests load the Pages editor with a simulated Firebase client and do not access live notes.
+
 ---
 
 ## Troubleshooting

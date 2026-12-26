@@ -80,8 +80,13 @@ const detailModalCloseBtn = document.getElementById('detailModalCloseBtn');
 
 let notes = [];
 let selectedNoteId = null;
+let session = 0;
+let pendingCreatedId = null;
+let savingId = null;
+const drafts = new Map();
 let unsubNotes = null;
 let unsubCommits = null;
+let commitFeedId = null;
 let isAdmin = false;
 let adminCommitsAll = [];
 let adminDeletesAll = [];
@@ -131,6 +136,7 @@ function showLogin() {
 }
 
 function clearRealtime() {
+  commitFeedId = null;
   if (unsubNotes) {
     unsubNotes();
     unsubNotes = null;
@@ -169,7 +175,12 @@ function renderNotes() {
 
     const updatedAtText = note.updatedAt ? new Date(note.updatedAt).toLocaleString() : 'just now';
     const titleWrap = document.createElement('div');
-    titleWrap.innerHTML = `<strong>${note.title || 'Untitled note'}</strong><small>${updatedAtText}</small>`;
+    const title = document.createElement('strong');
+    title.textContent = note.title || 'Untitled note';
+    const timestamp = document.createElement('small');
+    timestamp.textContent = note.localOnly ? '이 탭의 초안' : updatedAtText;
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(timestamp);
     noteItemMain.appendChild(titleWrap);
     li.appendChild(noteItemMain);
     li.addEventListener('click', () => {
@@ -285,26 +296,67 @@ function getSelectedNote() {
 function clearEditorPanels() {
   noteTitleInput.value = '';
   editor.value = '';
+  messageInput.value = '';
   renderCommits([]);
 }
 
-function selectNote(noteId) {
+function sameText(a, b) {
+  return a.title === b.title && a.content === b.content;
+}
+
+// Capture the editor before replacing the list or switching notes. Keep the
+// original version for conflict detection, including during optimistic writes.
+function rememberDraft() {
+  const selected = getSelectedNote();
+  if (!selected) return;
+  const edit = { title: noteTitleInput.value, content: editor.value, message: messageInput.value };
+  if (selected.localOnly || !sameText(edit, selected) || savingId === selected.id) {
+    edit.base = drafts.get(selected.id)?.base || selected;
+  }
+  if (edit.base || edit.message) drafts.set(selected.id, edit);
+  else drafts.delete(selected.id);
+}
+
+function hasConflict(note, draft) {
+  return draft?.base && !sameText(draft.base, note) && !sameText(draft, note);
+}
+
+function showSelection(noteId) {
+  if (noteId !== selectedNoteId && noteId !== pendingCreatedId) setStatus('');
   selectedNoteId = noteId;
   const selected = getSelectedNote();
-
-  noteTitleInput.value = selected?.title || '';
-  editor.value = selected?.content || '';
-
+  const draft = drafts.get(noteId);
+  const text = draft?.base ? draft : selected;
+  if (selected) {
+    if (noteTitleInput.value !== text.title) noteTitleInput.value = text.title;
+    if (editor.value !== text.content) editor.value = text.content;
+    const message = draft?.message || '';
+    if (messageInput.value !== message) messageInput.value = message;
+    if (selected.localOnly) {
+      setStatus('원본 노트가 목록에서 사라졌습니다. 이 탭을 닫기 전에 초안을 복사해 새 노트에 저장하세요.', true);
+    } else if (savingId !== noteId && hasConflict(selected, draft)) {
+      setStatus('다른 곳에서 이 노트를 수정했습니다. 현재 초안을 유지합니다. 저장 시 덮어쓰기를 확인하세요.', true);
+    }
+  } else {
+    clearEditorPanels();
+  }
   renderNotes();
   startCommitListener();
 }
 
+function selectNote(noteId) {
+  rememberDraft();
+  showSelection(noteId);
+}
+
 async function ensureInitialData() {
+  const currentSession = session;
   const user = getUser();
   if (!user) return;
 
   const notesQuery = query(collection(db, 'notes'), where('ownerUid', '==', user.uid));
   const notesSnap = await getDocs(notesQuery);
+  if (currentSession !== session) return;
   const hasAnyNote = !notesSnap.empty;
 
   if (!hasAnyNote) {
@@ -317,6 +369,7 @@ async function ensureInitialData() {
       ownerUid: user.uid
     });
 
+    if (currentSession !== session) return;
     await addDoc(collection(db, 'notes', noteRef.id, 'commits'), {
       author: 'system',
       message: 'Initial note created',
@@ -326,6 +379,7 @@ async function ensureInitialData() {
       titleSnapshot: 'Welcome note',
       contentSnapshot: 'Welcome!\n\nCreate notes, edit title/content, and commit changes.'
     });
+    if (currentSession !== session) return;
     await tryWriteAdminCommit({
       noteId: noteRef.id,
       ownerUid: user.uid,
@@ -339,6 +393,7 @@ async function ensureInitialData() {
 }
 
 async function createNote() {
+  const currentSession = session;
   const rawTitle = window.prompt('New note title:', 'New note');
   if (!rawTitle) return;
 
@@ -355,6 +410,7 @@ async function createNote() {
     ownerUid: user.uid
   });
 
+  if (currentSession !== session) return;
   await addDoc(collection(db, 'notes', noteRef.id, 'commits'), {
     author,
     message: `Created note "${title}"`,
@@ -365,6 +421,7 @@ async function createNote() {
     contentSnapshot: ''
   });
 
+  if (currentSession !== session) return;
   await tryWriteAdminCommit({
     noteId: noteRef.id,
     ownerUid: user.uid,
@@ -375,61 +432,84 @@ async function createNote() {
     contentSnapshot: ''
   });
 
+  if (currentSession !== session) return;
+  // The listener may deliver the new note before or after the write resolves.
+  if (notes.some((note) => note.id === noteRef.id)) selectNote(noteRef.id);
+  else pendingCreatedId = noteRef.id;
   setStatus('New note created.');
-  selectedNoteId = noteRef.id;
 }
 
 async function commitCurrentNote() {
-  if (!selectedNoteId) {
+  const currentSession = session;
+  const selected = getSelectedNote();
+  const user = getUser();
+  if (!selected || !user) {
     setStatus('Select a note first.', true);
     return;
   }
+  if (selected.localOnly) {
+    setStatus('원본 노트가 없습니다. 초안을 복사해 새 노트에 저장하세요.', true);
+    return;
+  }
+  if (savingId) return;
+  const noteId = selected.id;
+  rememberDraft();
+  if (hasConflict(selected, drafts.get(noteId)) &&
+      !window.confirm('다른 곳에서 이 노트를 수정했습니다. 현재 초안으로 덮어쓸까요?')) return;
 
+  const inputMessage = messageInput.value;
+  const input = { title: noteTitleInput.value, content: editor.value };
+  const entry = {
+    author: authorInput.value.trim() || 'anonymous',
+    message: inputMessage.trim() || 'Updated note',
+    ownerUid: user.uid,
+    actorEmail: user.email || null,
+    titleSnapshot: input.title.trim() || 'Untitled note',
+    contentSnapshot: input.content
+  };
+
+  savingId = noteId;
   commitBtn.disabled = true;
   setStatus('Committing note...');
 
   try {
-    const author = authorInput.value.trim() || 'anonymous';
-    const message = messageInput.value.trim() || 'Updated note';
-
-    const noteRef = doc(db, 'notes', selectedNoteId);
-    const noteCommitRef = doc(collection(db, 'notes', selectedNoteId, 'commits'));
     const batch = writeBatch(db);
-
-    batch.update(noteRef, {
-      title: noteTitleInput.value.trim() || 'Untitled note',
-      content: editor.value,
+    batch.update(doc(db, 'notes', noteId), {
+      title: entry.titleSnapshot,
+      content: entry.contentSnapshot,
       updatedAt: serverTimestamp(),
-      updatedBy: author
+      updatedBy: entry.author
     });
-
-    batch.set(noteCommitRef, {
-      author,
-      message,
-      ts: serverTimestamp(),
-      ownerUid: getUser()?.uid || null,
-      actorEmail: getUser()?.email || null,
-      titleSnapshot: noteTitleInput.value.trim() || 'Untitled note',
-      contentSnapshot: editor.value
-    });
-
+    batch.set(doc(collection(db, 'notes', noteId, 'commits')), { ...entry, ts: serverTimestamp() });
     await batch.commit();
-    await tryWriteAdminCommit({
-      noteId: selectedNoteId,
-      ownerUid: getUser()?.uid || null,
-      actorEmail: getUser()?.email || null,
-      author,
-      message,
-      titleSnapshot: noteTitleInput.value.trim() || 'Untitled note',
-      contentSnapshot: editor.value
-    });
+    if (currentSession !== session) return;
 
-    messageInput.value = '';
-    setStatus('Committed! Everyone will see this note update.');
+    // A newer edit or a different selection may already be visible.
+    if (selectedNoteId === noteId) rememberDraft();
+    const draft = drafts.get(noteId);
+    const saved = { title: entry.titleSnapshot, content: entry.contentSnapshot };
+    const current = notes.find((note) => note.id === noteId);
+    if (current && sameText(current, selected)) Object.assign(current, saved);
+    if (draft) {
+      if (draft.message === inputMessage) draft.message = '';
+      draft.base = sameText(draft, input) ? null : saved;
+      if (!draft.base && !draft.message) drafts.delete(noteId);
+    }
+    savingId = null;
+    if (selectedNoteId === noteId) showSelection(noteId);
+    await tryWriteAdminCommit({ ...entry, noteId });
+    if (currentSession === session && selectedNoteId === noteId && !getSelectedNote()?.localOnly) {
+      rememberDraft();
+      if (drafts.get(noteId)?.base) setStatus('저장 후 추가로 수정한 내용이 있습니다.');
+      else setStatus('Committed! Everyone will see this note update.');
+    }
   } catch (err) {
-    setStatus(toKoreanErrorMessage(err), true);
+    if (currentSession === session) setStatus(toKoreanErrorMessage(err), true);
   } finally {
-    commitBtn.disabled = false;
+    if (currentSession === session) {
+      savingId = null;
+      commitBtn.disabled = false;
+    }
   }
 }
 
@@ -450,61 +530,64 @@ async function tryWriteAdminCommit(entry) {
   }
 }
 
+async function deleteWithAudit(note, user) {
+  const batch = writeBatch(db);
+  batch.set(doc(collection(db, 'audit_logs')), {
+    type: 'note_deleted',
+    noteId: note.id,
+    noteTitle: note.title,
+    actorUid: user.uid,
+    actorEmail: user.email || null,
+    deletedContent: note.content,
+    deletedAt: serverTimestamp()
+  });
+  batch.delete(doc(db, 'notes', note.id));
+  await batch.commit();
+}
+
+async function removeNote(note, user) {
+  const currentSession = session;
+  if (!note.localOnly) await deleteWithAudit(note, user);
+  if (currentSession !== session) return;
+  drafts.delete(note.id);
+  selectedNoteIds.delete(note.id);
+  notes = notes.filter((item) => item.id !== note.id);
+  if (selectedNoteId === note.id) showSelection(notes[0]?.id || null);
+  else renderNotes();
+  updateSelectModeUi();
+}
+
 async function deleteCurrentNote() {
-  if (!selectedNoteId) {
+  const currentSession = session;
+  const selected = getSelectedNote();
+  const user = getUser();
+  if (!selected || !user) {
     setStatus('Select a note first.', true);
     return;
   }
 
-  const selected = getSelectedNote();
-  const ok = window.confirm(`Delete note "${selected?.title || 'Untitled note'}"?`);
-  if (!ok) return;
-
-  await addDoc(collection(db, 'audit_logs'), {
-    type: 'note_deleted',
-    noteId: selectedNoteId,
-    noteTitle: selected?.title || 'Untitled note',
-    actorUid: getUser()?.uid || null,
-    actorEmail: getUser()?.email || null,
-    deletedContent: selected?.content || '',
-    deletedAt: serverTimestamp()
-  });
-
-  await deleteDoc(doc(db, 'notes', selectedNoteId));
-  selectedNoteId = null;
-  clearEditorPanels();
-  setStatus('Note deleted.');
+  const prompt = selected.localOnly ? '이 탭에 남아 있는 초안을 버릴까요?' : `Delete note "${selected.title}"?`;
+  if (!window.confirm(prompt)) return;
+  await removeNote(selected, user);
+  if (currentSession === session) setStatus('Note deleted.');
 }
 
 async function deleteSelectedNotes() {
-  if (!selectedNoteIds.size) return;
-  const ids = Array.from(selectedNoteIds);
-  const titleMap = new Map(notes.map((n) => [n.id, n.title || 'Untitled note']));
-  const ok = window.confirm(`선택한 노트 ${ids.length}개를 삭제할까요?`);
-  if (!ok) return;
+  const currentSession = session;
+  const user = getUser();
+  const targets = notes.filter((note) => selectedNoteIds.has(note.id));
+  if (!user || !targets.length) return;
+  if (!window.confirm(`선택한 노트 ${targets.length}개를 삭제할까요?`)) return;
 
-  for (const noteId of ids) {
-    await addDoc(collection(db, 'audit_logs'), {
-      type: 'note_deleted',
-      noteId,
-      noteTitle: titleMap.get(noteId) || 'Untitled note',
-      actorUid: getUser()?.uid || null,
-      actorEmail: getUser()?.email || null,
-      deletedContent: (notes.find((n) => n.id === noteId)?.content) || '',
-      deletedAt: serverTimestamp()
-    });
-    await deleteDoc(doc(db, 'notes', noteId));
+  for (const note of targets) {
+    await removeNote(note, user);
+    if (currentSession !== session) return;
   }
 
   noteSelectionMode = false;
-  selectedNoteIds.clear();
   updateSelectModeUi();
-  await loadNotesAfterBulkDelete();
-  setStatus(`노트 ${ids.length}개를 삭제했습니다.`);
-}
-
-async function loadNotesAfterBulkDelete() {
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  renderNotes();
+  setStatus(`노트 ${targets.length}개를 삭제했습니다.`);
 }
 
 function showAdminPanel() {
@@ -524,6 +607,7 @@ function hideAdminPanel() {
 }
 
 function startNotesListener() {
+  const currentSession = session;
   const user = getUser();
   if (!user) return;
 
@@ -532,6 +616,8 @@ function startNotesListener() {
   unsubNotes = onSnapshot(
     notesQuery,
     (snapshot) => {
+      if (currentSession !== session) return;
+      rememberDraft();
       notes = snapshot.docs.map((snap) => {
         const data = snap.data();
         return {
@@ -544,50 +630,51 @@ function startNotesListener() {
       });
       notes.sort(byUpdatedDesc);
 
-      if (!notes.length) {
-        selectedNoteId = null;
-        clearEditorPanels();
-        renderNotes();
-        return;
+      // A remote deletion must not take the only accessible copy of an edit.
+      const liveIds = new Set(notes.map((note) => note.id));
+      for (const [id, draft] of drafts) {
+        if (draft.base && !liveIds.has(id)) {
+          notes.push({ id, title: draft.title, content: draft.content, localOnly: true });
+        }
       }
 
-      if (!selectedNoteId || !notes.some((n) => n.id === selectedNoteId)) {
-        selectedNoteId = notes[0].id;
+      if (pendingCreatedId && notes.some((note) => note.id === pendingCreatedId)) {
+        showSelection(pendingCreatedId);
+        pendingCreatedId = null;
+      } else {
+        showSelection(getSelectedNote()?.id || notes[0]?.id || null);
       }
-
-      const selected = getSelectedNote();
-      noteTitleInput.value = selected?.title || '';
-      editor.value = selected?.content || '';
-
-      renderNotes();
-      startCommitListener();
     },
     (err) => {
-      setStatus(toKoreanErrorMessage(err), true);
+      if (currentSession === session) setStatus(toKoreanErrorMessage(err), true);
     }
   );
 }
 
 function startCommitListener() {
+  const currentSession = session;
+  const noteId = getSelectedNote()?.localOnly ? null : selectedNoteId;
+  if (commitFeedId === noteId && unsubCommits) return;
   if (unsubCommits) {
     unsubCommits();
     unsubCommits = null;
   }
 
-  if (!selectedNoteId) {
-    renderCommits([]);
-    return;
-  }
+  commitFeedId = noteId;
+  renderCommits([]);
+  if (!noteId) return;
 
   const commitsQuery = query(
-    collection(db, 'notes', selectedNoteId, 'commits'),
-    orderBy('ts', 'desc')
+    collection(db, 'notes', noteId, 'commits'),
+    orderBy('ts', 'desc'),
+    limit(20)
   );
 
   unsubCommits = onSnapshot(
     commitsQuery,
     (snapshot) => {
-      const items = snapshot.docs.slice(0, 20).map((snap) => {
+      if (currentSession !== session || noteId !== selectedNoteId) return;
+      const items = snapshot.docs.map((snap) => {
         const data = snap.data();
         return {
           author: data.author || 'anonymous',
@@ -599,6 +686,8 @@ function startCommitListener() {
       renderCommits(items);
     },
     (err) => {
+      if (currentSession !== session || noteId !== selectedNoteId) return;
+      commitFeedId = null;
       setStatus(toKoreanErrorMessage(err), true);
     }
   );
@@ -616,6 +705,7 @@ function startAdminListeners() {
 }
 
 async function loadMoreAdminCommits(reset = false) {
+  const currentSession = session;
   if (reset) {
     adminCommitsAll = [];
     adminCommitsCursor = null;
@@ -627,6 +717,7 @@ async function loadMoreAdminCommits(reset = false) {
     const base = [collection(db, 'admin_commits'), orderBy('ts', 'desc'), limit(ADMIN_PAGE_SIZE)];
     const q = adminCommitsCursor ? query(...base, startAfter(adminCommitsCursor)) : query(...base);
     const snapshot = await getDocs(q);
+    if (currentSession !== session) return;
     const items = snapshot.docs.map((snap) => {
       const data = snap.data();
       return {
@@ -644,11 +735,12 @@ async function loadMoreAdminCommits(reset = false) {
     adminCommitsHasMore = snapshot.docs.length === ADMIN_PAGE_SIZE;
     renderAdminCommits(adminCommitsAll);
   } catch (err) {
-    setStatus(toKoreanErrorMessage(err), true);
+    if (currentSession === session) setStatus(toKoreanErrorMessage(err), true);
   }
 }
 
 async function loadMoreAdminDeletes(reset = false) {
+  const currentSession = session;
   if (reset) {
     adminDeletesAll = [];
     adminDeletesCursor = null;
@@ -660,6 +752,7 @@ async function loadMoreAdminDeletes(reset = false) {
     const base = [collection(db, 'audit_logs'), orderBy('deletedAt', 'desc'), limit(ADMIN_PAGE_SIZE)];
     const q = adminDeletesCursor ? query(...base, startAfter(adminDeletesCursor)) : query(...base);
     const snapshot = await getDocs(q);
+    if (currentSession !== session) return;
     const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
     for (const snap of snapshot.docs) {
       const data = snap.data();
@@ -668,6 +761,7 @@ async function loadMoreAdminDeletes(reset = false) {
         try {
           await deleteDoc(snap.ref);
         } catch (_err) {}
+        if (currentSession !== session) return;
       }
     }
     const items = snapshot.docs
@@ -687,7 +781,7 @@ async function loadMoreAdminDeletes(reset = false) {
     adminDeletesHasMore = snapshot.docs.length === ADMIN_PAGE_SIZE;
     renderAdminDeletes(adminDeletesAll);
   } catch (err) {
-    setStatus(toKoreanErrorMessage(err), true);
+    if (currentSession === session) setStatus(toKoreanErrorMessage(err), true);
   }
 }
 
@@ -779,10 +873,11 @@ toggleSelectModeBtn.addEventListener('click', () => {
   renderNotes();
 });
 bulkDeleteBtn.addEventListener('click', async () => {
+  const currentSession = session;
   try {
     await deleteSelectedNotes();
   } catch (err) {
-    setStatus(toKoreanErrorMessage(err), true);
+    if (currentSession === session) setStatus(toKoreanErrorMessage(err), true);
   }
 });
 
@@ -800,19 +895,27 @@ detailModalDownloadBtn.addEventListener('click', () => {
 });
 
 newNoteBtn.addEventListener('click', async () => {
+  const currentSession = session;
+  newNoteBtn.disabled = true;
   try {
     await createNote();
   } catch (err) {
-    setStatus(toKoreanErrorMessage(err), true);
+    if (currentSession === session) setStatus(toKoreanErrorMessage(err), true);
+  } finally {
+    if (currentSession === session) newNoteBtn.disabled = false;
   }
 });
 
 commitBtn.addEventListener('click', commitCurrentNote);
 deleteNoteBtn.addEventListener('click', async () => {
+  const currentSession = session;
+  deleteNoteBtn.disabled = true;
   try {
     await deleteCurrentNote();
   } catch (err) {
-    setStatus(toKoreanErrorMessage(err), true);
+    if (currentSession === session) setStatus(toKoreanErrorMessage(err), true);
+  } finally {
+    if (currentSession === session) deleteNoteBtn.disabled = false;
   }
 });
 
@@ -834,10 +937,29 @@ copyAllBtn.addEventListener('click', async () => {
 });
 
 onAuthStateChanged(auth, async (user) => {
+  const currentSession = ++session;
+  clearRealtime();
+  notes = [];
+  selectedNoteId = null;
+  pendingCreatedId = null;
+  savingId = null;
+  drafts.clear();
+  noteSelectionMode = false;
+  updateSelectModeUi();
+  renderNotes();
+  clearEditorPanels();
+  authorInput.value = '';
+  adminPasswordModalInput.value = '';
+  commitBtn.disabled = false;
+  newNoteBtn.disabled = false;
+  deleteNoteBtn.disabled = false;
+  isAdmin = false;
+  hideAdminPanel();
+  closeDetailModal();
+  detailModalTitle.textContent = '';
+  detailModalContent.value = '';
+  setStatus('');
   if (!user) {
-    clearRealtime();
-    isAdmin = false;
-    hideAdminPanel();
     showLogin();
     return;
   }
@@ -845,16 +967,15 @@ onAuthStateChanged(auth, async (user) => {
   try {
     isAdmin = ADMIN_EMAILS.includes((user.email || '').toLowerCase());
     await ensureInitialData();
+    if (currentSession !== session) return;
 
-    if (!unsubNotes) {
-      startNotesListener();
-    }
+    startNotesListener();
     startAdminListeners();
-    updateSelectModeUi();
 
     showApp();
     setStatus('Connected.');
   } catch (err) {
+    if (currentSession !== session) return;
     showLogin();
     loginStatus.textContent = `설정 오류: ${toKoreanErrorMessage(err)}`;
     loginStatus.style.color = '#f87171';
