@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="ko">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -230,13 +230,14 @@
 
       .appGrid {
         display: grid;
-        grid-template-columns: 300px 1fr;
+        grid-template-columns: 306px minmax(0, 1fr);
         gap: 14px;
       }
 
       .panel,
       .adminPanel {
         padding: 14px;
+        min-width: 0;
       }
 
       .noteList {
@@ -280,8 +281,70 @@
       }
 
       .noteList small {
-        color: var(--text-subtle);
+        color: var(--text-muted);
         display: block;
+        margin-top: 4px;
+      }
+
+      :focus-visible {
+        outline: 2px solid #68d8bd;
+        outline-offset: 2px;
+      }
+
+      [hidden] { display: none !important; }
+      .row > input, .row > select { min-width: 0; max-width: 100%; }
+      .noteList .noteButton {
+        padding: 0;
+        background: transparent;
+        border: 0;
+        border-radius: 4px;
+        flex: 1;
+        min-width: 0;
+        color: inherit;
+        text-align: left;
+        overflow-wrap: anywhere;
+      }
+      .noteList li.active {
+        background: var(--accent-soft);
+        box-shadow: inset 3px 0 0 #3bc5a6;
+      }
+      .noteList li.selected { outline-offset: -1px; }
+      .sidebarControls { display: grid; gap: 8px; margin: 14px 0 10px; }
+      .sidebarControls > * { width: 100%; min-width: 0; }
+      .compact { gap: 6px; }
+      .compact button { padding: 7px 11px; font-size: 0.85rem; }
+      .compact button[aria-pressed="true"] {
+        background: var(--accent-soft);
+        color: #a5f3df;
+        border-color: #308572;
+      }
+      #noteViews { margin-top: 0; }
+      #noteViews button { flex: 1; white-space: nowrap; }
+      #noteSearch, #folderFilter { background: var(--bg); }
+      #noteCount, #draftStatus, #trashInfo {
+        font-size: 0.82rem;
+        color: var(--text-muted);
+        line-height: 1.5;
+        margin: 8px 0;
+        overflow-wrap: anywhere;
+      }
+      #draftStatus[data-warning="true"] { color: #f7cd87; }
+      #draftStatus { flex: 1 1 10rem; }
+      #folderInput { flex: 1; }
+      #editor { display: block; min-height: 350px; }
+      #editor[readonly] { color: var(--text-muted); background: var(--bg); }
+      .noteToolsRow { margin: 10px 0; }
+      .noteToolsRow > button { white-space: nowrap; }
+      #commitBtn { background: #08745c; }
+      #commitBtn:hover { background: #086450; }
+      .commits li { overflow-wrap: anywhere; }
+      @media (max-width: 560px) {
+        .container { margin: 10px auto; padding: 0 6px; }
+        .card { padding: 10px; }
+        .panel { padding: 12px; }
+        .noteList { max-height: 220px; }
+        #authorInput, #messageInput { flex-basis: 100% !important; }
+        #editor { min-height: 280px; }
       }
 
       .commits {
@@ -346,16 +409,17 @@
       }
 
       @media (max-width: 900px) {
-        .appGrid { grid-template-columns: 1fr; }
+        .appGrid { grid-template-columns: minmax(0, 1fr); }
         .adminGrid { grid-template-columns: 1fr; }
       }
     </style>
+    <link rel="stylesheet" href="./addons.css?v=notes2" />
   </head>
   <body>
     <div class="container">
       <div id="loginCard" class="card">
         <div class="row">
-          <input id="emailInput" type="text" placeholder="" style="flex: 1" />
+          <input id="emailInput" type="text" aria-label="로그인 ID" style="flex: 1" />
           <button id="loginBtn" aria-label="Login">→</button>
         </div>
         <p id="loginStatus" class="status"></p>
@@ -364,37 +428,63 @@
       <div id="appCard" class="card hidden">
         <div class="row" style="justify-content: space-between; margin-top: 0">
           <h1>Shared notes</h1>
+          <div id="noteTools"></div>
           <button id="logoutBtn" class="secondary">Logout</button>
         </div>
-        <p id="appStatus" class="status">Connected.</p>
+        <p id="appStatus" class="status" role="status">Connected.</p>
 
         <div class="appGrid">
           <div class="panel">
-            <div class="row" style="margin-top: 0">
+            <div class="row compact" style="margin-top: 0">
               <h3 style="margin: 0">Notes</h3>
               <button id="newNoteBtn" class="secondary">+ New note</button>
               <button id="toggleSelectModeBtn" class="secondary">선택하기</button>
-              <button id="bulkDeleteBtn" class="danger hidden">선택 삭제</button>
+              <button id="bulkDeleteBtn" class="danger hidden">선택 항목 휴지통으로</button>
             </div>
-            <ul id="noteList" class="noteList"></ul>
+            <div class="sidebarControls">
+              <input id="noteSearch" type="search" placeholder="제목 또는 본문 검색" aria-label="제목 또는 본문 검색" />
+              <select id="folderFilter" aria-label="폴더 필터"><option value="">모든 폴더</option></select>
+              <div id="noteViews" class="row compact" role="group" aria-label="노트 보기">
+                <button class="secondary" data-view="all" aria-pressed="true">전체</button>
+                <button class="secondary" data-view="pinned" aria-pressed="false">★ 즐겨찾기</button>
+                <button class="secondary" data-view="trash" aria-pressed="false">휴지통</button>
+              </div>
+            </div>
+            <p id="trashInfo" hidden>휴지통으로 옮긴 날부터 7일 동안 복원할 수 있습니다. 이후 영구 삭제됩니다.</p>
+            <p id="noteCount" role="status"></p>
+            <ul id="noteList" class="noteList" aria-label="노트 목록"></ul>
           </div>
 
           <div class="panel">
             <div class="row" style="margin-top: 0">
-              <input id="noteTitleInput" placeholder="Note title" style="flex: 1; box-sizing: border-box" />
+              <input id="noteTitleInput" placeholder="Note title" aria-label="노트 제목" style="flex: 1; box-sizing: border-box" />
               <button id="copyAllBtn" class="secondary">Copy all</button>
             </div>
-            <textarea id="editor" placeholder="Write here..."></textarea>
+            <div class="row compact noteToolsRow">
+              <input id="folderInput" list="folderList" maxlength="80" placeholder="폴더 선택 또는 입력" aria-label="저장할 폴더" />
+              <datalist id="folderList"></datalist>
+              <button id="pinNoteBtn" class="secondary" aria-pressed="false">☆ 즐겨찾기</button>
+            </div>
+            <textarea id="editor" placeholder="Write here..." aria-label="노트 본문"></textarea>
+            <div id="editorTools"></div>
+            <div class="row compact">
+              <span id="draftStatus" role="status"></span>
+              <button id="originalBtn" class="secondary" hidden>서버 원본 보기</button>
+              <button id="discardDraftBtn" class="secondary" hidden>초안 버리기</button>
+              <button id="saveCopyBtn" class="secondary">사본으로 저장</button>
+            </div>
 
             <div class="row">
-              <input id="authorInput" placeholder="Your name (optional)" />
-              <input id="messageInput" placeholder="Commit message (optional)" style="flex: 1" />
+              <input id="authorInput" placeholder="Your name (optional)" aria-label="작성자" />
+              <input id="messageInput" placeholder="Commit message (optional)" aria-label="저장 메시지" style="flex: 1" />
               <button id="commitBtn">Commit changes</button>
-              <button id="deleteNoteBtn" class="danger">Delete note</button>
+              <button id="deleteNoteBtn" class="danger">휴지통으로</button>
+              <button id="restoreNoteBtn" class="secondary" hidden>복원</button>
             </div>
 
             <div class="commits">
               <h3>Recent commits (selected note)</h3>
+              <div id="historyTools"></div>
               <ul id="commitList"></ul>
             </div>
           </div>
@@ -402,6 +492,7 @@
 
         <div id="adminPanel" class="adminPanel hidden">
           <h3>Admin dashboard</h3>
+          <div id="adminTools"></div>
           <div class="adminGrid">
             <div class="commits">
               <h3>All user commits</h3>
@@ -448,6 +539,7 @@
       </div>
     </div>
 
-    <script type="module" src="./main.js?v=3ddd239"></script>
+    <script src="./addons.js?v=notes2"></script>
+    <script type="module" src="./main.js?v=notes2"></script>
   </body>
 </html>

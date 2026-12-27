@@ -10,28 +10,33 @@ const html = read('index.html');
 // Replace the CDN imports with local doubles. No scripts or resources are fetched.
 const script = read('main.js').replace(/^import\s*\{[^}]*\}\s*from\s*'https:[^']+';/gm, '');
 
-async function openEditor(t, { emitOnCreate = true } = {}) {
-  const { window } = new JSDOM(html, { runScripts: 'outside-only' });
+const timestamp = (ms = Date.now()) => ({ toDate: () => new Date(ms) });
+async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, beforeRetry, addons } = {}) {
+  const { window } = new JSDOM(html, { runScripts: 'outside-only', url: 'https://notes.invalid/' });
   t.after(() => window.close());
+  for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value);
+  if (addons === true) window.eval(read('addons.js'));
+  else if (addons) window.installNoteAddons = addons;
   const el = id => window.document.getElementById(id);
-  const auth = { currentUser: { uid: 'u1', email: 'a@example.org' } };
-  const records = { a: { title: 'A', content: 'saved A' }, b: { title: 'B', content: 'saved B' } };
+  const auth = { currentUser: { uid, email: 'a@example.org' } };
+  const records = { a: { title: 'A', content: 'saved A', ownerUid: uid }, b: { title: 'B', content: 'saved B', ownerUid: uid } };
   const listeners = new Map();
   const writes = [];
   const emit = () => listeners.get('notes')({
     docs: Object.entries(records).map(([id, value]) => ({ id, data: () => value }))
   });
-  let authChanged;
+  let authChanged, generated = 0;
   const sdk = {
+    Timestamp: { fromDate: d => timestamp(+d) }, getDoc() {},
     initializeApp() {}, getAuth: () => auth, getFirestore: () => ({}),
     onAuthStateChanged(_, listener) { authChanged = listener; },
     getDocs: async () => ({ empty: false }),
     collection: (_, ...parts) => parts.join('/'),
     doc(ref, ...parts) {
-      const path = parts.length ? parts.join('/') : ref + '/new';
+      const path = parts.length ? parts.join('/') : ref === 'notes' ? 'notes/new' : ref + '/entry' + (++generated);
       return { id: path.split('/').at(-1), path };
     },
-    query: path => path, where() {}, orderBy() {}, limit() {}, serverTimestamp() {},
+    query: path => path, where() {}, orderBy() {}, limit() {}, startAfter() {}, serverTimestamp: () => timestamp(),
     onSnapshot(path, listener) {
       listeners.set(path, listener);
       return () => listeners.delete(path);
@@ -41,15 +46,26 @@ async function openEditor(t, { emitOnCreate = true } = {}) {
       if (emitOnCreate) emit();
     },
     async addDoc(path, data) { writes.push({ path, data }); },
-    async deleteDoc({ path }) { writes.push({ path, deleted: true }); },
-    writeBatch() {
-      const pending = [];
-      return {
-        update({ path }, data) { pending.push({ path, data }); },
-        set({ path }, data) { pending.push({ path, data }); },
-        delete({ path }) { pending.push({ path, deleted: true }); },
-        async commit() { await nextTurn(); writes.push(...pending); }
-      };
+    async runTransaction(_, callback) {
+      await nextTurn();
+      for (let attempt = 0; ; attempt++) {
+        const pending = [];
+        await callback({
+          async get({ id }) {
+            const value = records[id];
+            return { id, exists: () => !!value, data: () => value };
+          },
+          update({ path }, data) { pending.push({ path, data }); },
+          set({ path }, data) { pending.push({ path, data }); }
+        });
+        if (!attempt && beforeRetry) { beforeRetry(records); continue; }
+        writes.push(...pending);
+        for (const { path, data } of pending) {
+          if (/^notes\/[^/]+$/.test(path)) Object.assign(records[path.split('/')[1]], data);
+        }
+        emit();
+        return;
+      }
     }
   };
   window.confirm = () => true;
@@ -64,7 +80,8 @@ async function openEditor(t, { emitOnCreate = true } = {}) {
     el(id).value = value;
     el(id).dispatchEvent(new window.Event('input', { bubbles: true }));
   }
-  return { window, el, records, emit, edit, select, writes, auth, authChanged };
+  function view(name) { el('noteViews').querySelector('[data-view="' + name + '"]').click(); }
+  return { window, el, records, emit, edit, select, writes, auth, authChanged, view, listeners };
 }
 
 test('unrelated snapshots and note switches preserve an unsaved title and body', async t => {
@@ -84,12 +101,15 @@ test('unrelated snapshots and note switches preserve an unsaved title and body',
   assert.equal(el('messageInput').value, 'A only');
 });
 
-test('switching to B during deletion removes only A and leaves B open', async t => {
-  const { el, select, writes } = await openEditor(t);
+test('switching to B while moving A to trash leaves B open and untouched', async t => {
+  const { el, select, writes, records } = await openEditor(t);
   el('deleteNoteBtn').click();
   select('B');
   await nextTurn();
-  assert.deepEqual(writes.filter(w => w.deleted).map(w => w.path), ['notes/a']);
+  assert.ok(records.a.trashedAt);
+  assert.equal(records.b.trashedAt, undefined);
+  assert.equal(records.a.content, 'saved A');
+  assert.equal(writes.find(w => w.path.startsWith('audit_logs')).data.type, 'note_trashed');
   assert.equal(writes.find(w => w.path.startsWith('audit_logs')).data.noteId, 'a');
   assert.equal(el('editor').value, 'saved B');
 });
@@ -171,14 +191,206 @@ test('typing during a pending commit keeps the newer edit separate from the save
 });
 
 test('signing out clears the editor and discards drafts before the next login', async t => {
-  const { el, edit, auth, authChanged, emit } = await openEditor(t);
+  const { el, edit, auth, authChanged, emit, window } = await openEditor(t);
   edit('editor', 'Private draft');
+  assert.ok(window.localStorage.length);
   const user = auth.currentUser;
   auth.currentUser = null;
   await authChanged(null);
   assert.equal(el('editor').value, '');
+  assert.equal(window.localStorage.length, 0);
   auth.currentUser = user;
   await authChanged(user);
   emit();
   assert.equal(el('editor').value, 'saved A');
+});
+
+test('draft fields survive reopening, stay account scoped, and clear after save', async t => {
+  const first = await openEditor(t);
+  first.edit('editor', 'Recovered draft');
+  first.edit('folderInput', '설계');
+  first.edit('messageInput', 'Change message');
+  first.el('pinNoteBtn').click();
+  const storage = { ...first.window.localStorage };
+  const other = await openEditor(t, { storage, uid: 'u2' });
+  assert.equal(other.el('editor').value, 'saved A');
+  other.edit('editor', 'Other account');
+  await other.authChanged(null);
+  const reopened = await openEditor(t, { storage: { ...other.window.localStorage } });
+  assert.equal(reopened.el('editor').value, 'Recovered draft');
+  assert.equal(reopened.el('folderInput').value, '설계');
+  assert.equal(reopened.el('messageInput').value, 'Change message');
+  assert.equal(reopened.el('pinNoteBtn').getAttribute('aria-pressed'), 'true');
+  reopened.el('commitBtn').click();
+  await nextTurn();
+  assert.equal(reopened.window.localStorage.length, 0);
+  assert.equal(reopened.records.a.revision, 1);
+  assert.equal(reopened.records.a.pinned, true);
+  assert.equal(reopened.records.a.folder, '설계');
+});
+
+test('storage quota failures keep the draft editable in the current tab', async t => {
+  const { window, edit, el, select } = await openEditor(t);
+  window.Storage.prototype.setItem = () => { throw new Error('quota'); };
+  edit('editor', 'Memory only');
+  assert.equal(el('draftStatus').dataset.warning, 'true');
+  select('B');
+  select('A');
+  assert.equal(el('editor').value, 'Memory only');
+});
+
+test('signing out while saving prevents a late transaction and stale editor updates', async t => {
+  const { auth, authChanged, el, edit, writes, window } = await openEditor(t);
+  edit('editor', 'Do not leak');
+  el('commitBtn').click();
+  auth.currentUser = null;
+  await authChanged(null);
+  await nextTurn();
+  assert.equal(writes.length, 0);
+  assert.equal(window.localStorage.length, 0);
+  assert.equal(el('appStatus').textContent, '');
+  assert.equal(el('editor').value, '');
+});
+
+test('without optional tools a text edit retains existing attachments', async t => {
+  const { records, emit, edit, el } = await openEditor(t);
+  records.a.attachments = [{ id: 'preserved' }];
+  emit();
+  edit('editor', 'New body');
+  el('commitBtn').click();
+  await nextTurn();
+  assert.equal(records.a.content, 'New body');
+  assert.equal(records.a.attachments[0].id, 'preserved');
+});
+
+for (const changed of ['content', 'title', 'revision']) {
+  test('an unseen server ' + changed + ' change stops the transaction, retaining the draft', async t => {
+    const { el, edit, records, writes } = await openEditor(t);
+    edit('editor', 'Local work');
+    records.a[changed] = changed === 'revision' ? 1 : 'Remote work';
+    el('commitBtn').click();
+    await nextTurn();
+    assert.equal(writes.length, 0);
+    assert.equal(el('editor').value, 'Local work');
+    assert.match(el('appStatus').textContent, /중단/);
+    assert.equal(el('commitBtn').disabled, false);
+  });
+}
+
+test('accepting an observed conflict preserves both original and new content', async t => {
+  const { el, edit, records, emit, writes } = await openEditor(t);
+  edit('editor', 'Local work');
+  Object.assign(records.a, { content: 'Remote work', revision: 9 });
+  emit();
+  assert.equal(el('originalBtn').hidden, false);
+  el('commitBtn').click();
+  await nextTurn();
+  const history = writes.filter(w => w.path.startsWith('notes/a/commits/'));
+  assert.deepEqual(history.map(w => w.data.contentSnapshot), ['Remote work', 'Local work']);
+  assert.equal(records.a.revision, 10);
+});
+
+test('a retry after overwrite approval cannot overwrite a newer revision', async t => {
+  const beforeRetry = records => Object.assign(records.a, { revision: 3, content: 'Third version' });
+  const { el, edit, records, emit, writes } = await openEditor(t, { beforeRetry });
+  edit('editor', 'Local work');
+  Object.assign(records.a, { content: 'Second version', revision: 2 });
+  emit();
+  el('commitBtn').click();
+  await nextTurn();
+  assert.equal(writes.length, 0);
+  assert.equal(records.a.content, 'Third version');
+  assert.equal(el('editor').value, 'Local work');
+});
+
+test('saving a conflicting draft as a copy never updates the existing note', async t => {
+  const { el, edit, records, emit, select } = await openEditor(t);
+  edit('editor', 'Local work');
+  records.a.content = 'Remote work';
+  emit();
+  el('saveCopyBtn').click();
+  await nextTurn();
+  assert.equal(records.new.content, 'Local work');
+  assert.equal(records.a.content, 'Remote work');
+  assert.equal(el('noteTitleInput').value, 'A (사본)');
+  select('A');
+  el('discardDraftBtn').click();
+  assert.equal(el('editor').value, 'Remote work');
+});
+
+test('trash is read-only and restoration preserves contents, attachments and history', async t => {
+  const { el, records, emit, view, writes } = await openEditor(t);
+  records.a.attachments = [{ id: 'file1' }];
+  emit();
+  el('deleteNoteBtn').click();
+  await nextTurn();
+  view('trash');
+  assert.equal(el('editor').value, 'saved A');
+  assert.equal(el('editor').readOnly, true);
+  assert.equal(el('commitBtn').disabled, true);
+  assert.equal(el('restoreNoteBtn').disabled, false);
+  el('restoreNoteBtn').click();
+  await nextTurn();
+  assert.equal(records.a.trashedAt, null);
+  assert.equal(records.a.revision, 2);
+  assert.equal(records.a.attachments[0].id, 'file1');
+  assert.equal(writes.filter(w => w.path.includes('/commits/')).length, 0);
+  assert.equal(writes.filter(w => w.path.startsWith('audit_logs/')).length, 1);
+  view('all');
+  assert.equal(el('editor').readOnly, false);
+});
+
+test('expired notes cannot be restored and notes being purged disappear', async t => {
+  const { el, emit, records, view, writes } = await openEditor(t);
+  records.a.trashedAt = timestamp(Date.now() - 7 * 86400000);
+  emit();
+  view('trash');
+  assert.equal(el('restoreNoteBtn').disabled, true);
+  el('restoreNoteBtn').click();
+  await nextTurn();
+  assert.equal(writes.length, 0);
+  records.a.purgeStartedAt = timestamp();
+  emit();
+  assert.equal(el('noteList').children.length, 0);
+  assert.equal(el('editor').value, '');
+});
+
+test('search covers title and body, and pinned notes and folders filter independently', async t => {
+  const { el, edit, view, records, emit, window } = await openEditor(t);
+  Object.assign(records.b, { title: 'Flagged', content: 'Unique content', pinned: true, folder: 'R&D' });
+  emit();
+  assert.equal(el('noteList').querySelector('strong').textContent, 'Flagged');
+  edit('noteSearch', 'flag');
+  assert.equal(el('noteList').children.length, 1);
+  edit('noteSearch', 'UNIQUE');
+  assert.equal(el('editor').value, 'Unique content');
+  view('pinned');
+  assert.equal(el('noteList').children.length, 1);
+  view('all');
+  el('folderFilter').value = '/R&D';
+  el('folderFilter').dispatchEvent(new window.Event('change'));
+  assert.equal(el('noteList').children.length, 1);
+  assert.equal(el('noteList').querySelector('button').getAttribute('aria-current'), 'true');
+});
+
+test('the optional add-on integrates with live history and ChromeMail status text', async t => {
+  const { el, listeners, edit } = await openEditor(t, { addons: true });
+  assert.ok(el('editorTools').querySelector('input[type=file]'));
+  listeners.get('notes/a/commits')({
+    docs: [{ id: 'test', data: () => ({ titleSnapshot: 'A', contentSnapshot: 'Old', message: 'first' }) }]
+  });
+  assert.ok(el('commitList').querySelector('button'));
+  el('newNoteBtn').click();
+  await nextTurn();
+  assert.equal(el('appStatus').textContent, 'New note created.');
+  edit('noteTitleInput', 'example mail id');
+  edit('editor', 'test');
+  edit('messageInput', 'ChromeMail test 1234');
+  el('commitBtn').click();
+  assert.equal(el('appStatus').textContent, 'Committing note...');
+  assert.equal(el('commitBtn').disabled, true);
+  await nextTurn();
+  assert.equal(el('appStatus').textContent, 'Committed! Everyone will see this note update.');
+  assert.equal(el('commitBtn').disabled, false);
+  assert.equal(el('noteList').querySelector('li.active strong').textContent, 'example mail id');
 });

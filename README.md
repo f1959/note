@@ -1,177 +1,64 @@
-# Shared Firebase Notes (GitHub Pages compatible)
+# Note
 
-This website is static (works on GitHub Pages) and uses Firebase for:
-- per-account email/password login,
-- multiple notes (create/edit title/content/delete),
-- per-note commit history,
-- realtime updates.
+GitHub Pages에서 실행하는 개인 노트입니다. Firebase Authentication으로 로그인하고 Firestore에 계정별 노트와 저장 이력을 보관합니다. File과 함께 쓰는 Supabase 예약 작업이 만료된 데이터를 정리합니다.
 
-No backend server is needed.
+## 노트 사용법
 
----
+- **로그인** — 일반 계정은 ID 또는 이메일을 입력합니다. ID에는 `@f1959.com`이 붙고, 이메일의 @ 앞부분을 비밀번호로 사용합니다. 이 방식은 ID를 아는 사람이 로그인할 수 있으므로 민감한 정보 보관에 주의하세요. 관리자 계정은 별도 창에서 Firebase 비밀번호를 입력합니다.
+- **찾기와 정리** — 제목과 본문을 검색하고 폴더, 미분류, 즐겨찾기로 좁힐 수 있습니다. 편집창에서 폴더를 입력하거나 별표를 선택한 뒤 **Commit changes**로 저장하세요.
+- **초안과 충돌** — 브라우저에 계정·노트별 초안을 임시 보관합니다. 다른 창에서 먼저 저장한 경우 서버 원본을 확인하거나 사본을 저장할 수 있습니다. 로그아웃하면 로컬 초안이 삭제됩니다. 브라우저 저장 공간에 문제가 있으면 탭을 닫기 전에 저장하세요.
+- **첨부** — 파일을 선택하거나 편집창에 캡처를 붙여 넣으세요. 저장할 때 함께 업로드됩니다. 노트당 최대 8개, 총 4 MiB이며 파일별 512 KiB 단위로 계산한 조각 수가 총 9개 이하여야 합니다. 이미지는 미리 볼 수 있습니다. 초안에서 첨부를 제거해도 이전 버전에는 남습니다.
+- **버전 복원** — 저장 이력에서 **비교**를 누르면 이전 버전과 현재 편집본의 차이가 표시됩니다. 새 노트로 복원하거나 편집창에 불러와 확인한 뒤 새 버전으로 저장할 수 있습니다.
+- **휴지통** — 노트를 하나씩 또는 여러 개 선택해 이동할 수 있습니다. 이동 후 **7일** 동안 이력과 첨부를 포함해 복원할 수 있습니다. 기간이 지나면 복원이 차단되고 예약 작업이 해당 노트와 관련 기록을 영구 삭제합니다. 사용 중인 노트는 저장한 지 오래돼도 유지됩니다.
+- **관리자** — 사용자별 저장 이력과 최근 7일간의 삭제 이력을 조회합니다. 계정·작성자, 기간, 제목·본문·메시지로 검색하고 **다음 기록 검색**으로 더 오래된 결과를 확인하세요.
 
-## Easy setup (step by step)
+### 백업과 가져오기
 
-## 1) In Firebase: create project + web app
+**백업 · 복원**에서 JSON 전체 백업을 받으면 모든 폴더의 저장된 노트, 즐겨찾기, 저장 이력, 첨부, 복원 기한 안의 휴지통 항목이 포함됩니다. 미저장 초안은 빠집니다. TXT는 각 노트의 현재 본문을 한 파일로 모읍니다. 백업 파일은 평문이므로 안전한 위치에 보관하세요.
 
-1. Open Firebase Console and create a project.
-2. Add a **Web app**.
-3. Copy the web config values (`apiKey`, `authDomain`, `projectId`, `storageBucket`, `messagingSenderId`, `appId`).
+JSON 가져오기에서 목록과 중복 제외 수를 확인하고 **새 노트로 복원**을 누르세요. 기존 노트는 유지되고 휴지통 항목도 새 일반 노트가 됩니다. 중간에 실패하면 결과를 확인하세요. 일부 사본이 `(복원 중)` 상태로 남을 수 있습니다.
 
-## 2) In Firebase: enable login and create user accounts
+## 배포
 
-1. Open **Authentication → Sign-in method** and enable **Email/Password**.
-2. Open **Authentication → Users** and create each user account you want.
-   - Example:
-     - Account 1: `user1@email.com`
-     - Account 2: `user2@email.com`
+1. Firebase에서 이메일/비밀번호 로그인을 켜고 계정과 기본 Firestore 데이터베이스를 준비합니다. [main.js](main.js)의 `firebaseConfig`, `EMAIL_DOMAIN`, `ADMIN_EMAILS`와 [firestore.rules](firestore.rules)의 관리자 조건을 확인합니다.
+2. 아래 순서로 정리 계정을 준비하고 Firestore 규칙을 게시합니다. GitHub Pages는 `main` 브랜치의 루트에서 [index.html](index.html), [main.js](main.js), [addons.js](addons.js), [addons.css](addons.css)를 함께 제공합니다. `server.js`와 `public/`은 별도 편집기입니다.
+3. 일반 계정의 저장·복원, 관리자 조회와 예약 작업의 권한 검사를 확인한 후 예약을 활성화합니다.
 
-Each account will only see its own notes.
+### File과 공유하는 정리 작업
 
-## 3) In Firebase: create Firestore database
+1. [File 마이그레이션](https://github.com/f1959/file/tree/main/supabase/migrations)에서 `delivery`와 `retention_setup`을 순서대로 적용합니다. 대상 프로젝트 및 `file_ops.dispatch`의 함수 주소를 확인합니다. 호출 키와 정리 계정 비밀번호는 Supabase Vault에 둡니다.
+2. [maintenance/index.ts](maintenance/index.ts)와 [maintenance/firestore.ts](maintenance/firestore.ts)를 Supabase Edge Function `retention-worker`로 함께 배포합니다. 배포본의 `project`를 확인하고 `__FIREBASE_WEB_KEY__`를 Firebase 웹 앱의 `apiKey`로 바꿉니다. 함수는 `verify_jwt=false`로 배포하고 Vault의 전용 Bearer 키를 서버에서 검증합니다. 서비스 역할 키와 로그인 정보는 Pages나 저장소에 넣지 않습니다.
+3. Supabase SQL 편집기에서 작업 소유자로 `select file_ops.dispatch('provision')`을 실행합니다. 반환된 요청 번호로 `net._http_response`의 성공 여부를 확인한 뒤 `select firebase_uid from file_ops.maintenance`로 정리 계정 UID를 확인합니다.
+4. `firestore.rules` **배포용 사본**의 `__CLEANER_UID__`를 이 UID로 바꿔 Firebase 콘솔의 Firestore 규칙에 게시합니다. `select file_ops.dispatch('check')`의 응답에서 `authenticated`와 두 `expiryQueries` 결과가 모두 `true`인지 확인합니다. 이 검사는 만료 조회만 수행합니다.
+5. File의 다운로드 함수와 새 클라이언트도 준비된 뒤 `activate_delivery` 마이그레이션을 적용합니다. 이 단계에서 File 접근 정책이 바뀌고 `file-note-retention`이 15분마다 `run`을 호출합니다. **`run`은 실제 삭제를 수행합니다.**
 
-1. Open **Firestore Database** and create database in production mode.
-2. Open **Rules** and paste this:
+정리 작업은 7일에 시계 오차 여유 2분을 더해 만료 여부를 확인합니다. 노트의 저장 이력·첨부 조각과 관리자 저장 기록을 먼저 정리합니다. 복원한 노트의 만료된 삭제 로그만 남은 경우 해당 로그만 삭제합니다. 처리 한도에 도달하거나 일부 작업이 실패하면 다음 실행에서 이어서 처리합니다. 응답의 `notes.errors`, `notes.limited`, `files.failed`를 확인하세요.
 
-```txt
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
-    function isAdmin() {
-      return signedIn()
-        && request.auth.token.email != null
-        && request.auth.token.email in ['admin@f1959.com'];
-    }
-    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+## 로컬 검증
 
-    match /notes/{noteId} {
-      allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid;
-      allow read, update, delete: if isAdmin() || isOwner(resource.data.ownerUid);
+Node.js 24.15 이상 24.x와 pnpm을 사용합니다. 모의 Firebase 클라이언트 및 HTTP 응답으로 테스트합니다.
 
-      match /commits/{commitId} {
-        allow create: if signedIn()
-          && request.resource.data.ownerUid == request.auth.uid
-          && (
-            isAdmin()
-            || (
-              exists(/databases/$(database)/documents/notes/$(noteId))
-              && isOwner(get(/databases/$(database)/documents/notes/$(noteId)).data.ownerUid)
-            )
-          );
-        allow read: if isAdmin()
-          || (
-            exists(/databases/$(database)/documents/notes/$(noteId))
-            && isOwner(get(/databases/$(database)/documents/notes/$(noteId)).data.ownerUid)
-          );
-        allow update, delete: if false;
-      }
-    }
+```sh
+pnpm install --frozen-lockfile
+pnpm run check
+node --test tests/editor.test.cjs tests/addons.test.cjs maintenance/firestore.test.mjs
+```
 
-    match /audit_logs/{logId} {
-      allow create: if signedIn();
-      allow read: if isAdmin();
-      allow update: if false;
-      allow delete: if isAdmin();
-    }
+### Firestore 규칙과 정리 작업 통합 테스트
 
-    match /admin_commits/{commitLogId} {
-      allow create: if signedIn();
-      allow read: if isAdmin();
-      allow update: if false;
-      allow delete: if isAdmin();
-    }
-  }
+Firebase CLI와 Java가 설치된 환경에서 별도 임시 폴더를 만듭니다. 여기에 `firestore.rules`를 복사하고 **테스트 사본에서만** `__CLEANER_UID__`를 `unitCleanerForTests1234567890`으로 바꿉니다. 같은 폴더에 다음 `firebase.json`을 만듭니다.
+
+```json
+{
+  "firestore": { "rules": "firestore.rules" },
+  "emulators": { "firestore": { "host": "127.0.0.1", "port": 18080 } }
 }
 ```
 
-## 4) `main.js` settings
+임시 폴더에서 `firebase emulators:start --only firestore --project demo-note`를 실행합니다. 다른 터미널에서 Note 저장소 루트로 이동해 다음 명령을 실행합니다.
 
-Important:
-- This repo is now pre-filled with your provided Firebase config for project `note-2a6f8`.
-- Login is ID-based with fixed domain `f1959.com`:
-  - If user types `example`, app signs in as `example@f1959.com`.
-  - Password is also `example` (same as ID before `@`).
-  - If user types full email with `@`, password is still the left side before `@`.
-- Admin login is dual-step:
-  - First screen shows only one ID input.
-  - If login attempt ID/email matches an admin account in `ADMIN_EMAILS`, a password modal appears.
-  - Admin password is the real Firebase Auth password for that admin account.
-- Admin account is email-based (no npm/local script needed):
-  - Edit `ADMIN_EMAILS` in `main.js` (default: `admin@f1959.com`).
-  - That email gets admin dashboard access.
-- Notes are isolated by account (`ownerUid`), so one account cannot read another account's notes.
+```sh
+node tests/rules.mjs
+```
 
-## 5) Deploy on GitHub Pages
-
-1. Push this repo to GitHub.
-2. Open **Settings → Pages**.
-3. Deploy from branch root.
-4. Open your Pages URL.
-
-## Admin account setup (see all users + delete history)
-
-1. Create/login the admin user in Firebase Authentication (example: `admin@f1959.com`).
-2. In `main.js`, set that same email in `ADMIN_EMAILS`.
-3. In Firestore Rules, make sure `isAdmin()` email list includes the same email.
-4. That admin user will see:
-   - **All user commits** (`admin_commits` feed)
-   - **Delete history** from `audit_logs`
-   - Click each history row to see full detail (user/date/content snapshot)
-   - In detail modal, click **TXT 다운로드** to save long content as a text file
-   - **최근 10개 기본 로드 + 더보기/새로고침** (수동 조회 모드)
-   - Audit logs older than 30 days are auto-cleaned by admin session
-5. Normal users will not see admin panel and cannot read `audit_logs`.
-6. If admin dashboard is empty:
-   - Make sure Firestore Rules were published with your admin email in `isAdmin()`.
-   - Existing delete history appears only after someone actually deletes notes.
-
-Quick checklist:
-- Firebase Auth has user `admin@f1959.com` with a strong password.
-- `main.js` contains `const ADMIN_EMAILS = ['admin@f1959.com'];`
-- Firestore Rules `isAdmin()` also contains `admin@f1959.com`.
-- Logout/login again after changes.
-
----
-
-## What to do on the website
-
-- Enter your account ID only (example: `abc` means `abc@f1959.com`).
-  - Password is automatic and equals your ID (`abc`).
-- If you enter admin ID/email, enter admin password in the popup.
-- Click **+ New note** to create notes.
-- Click **선택하기** in sidebar, choose multiple notes, then click **선택 삭제** for bulk delete.
-- Edit note title + text.
-- Click **Copy all** to copy all text in the current note body.
-- Click **Commit changes**.
-- See recent commits for the selected note.
-- Click **Delete note** if needed.
-
-## Editing in multiple tabs
-
-- The editor keeps unsaved titles, text and commit messages per note in the current tab. Save your work before refreshing, closing the tab or signing out.
-- When a different version of the current note arrives while you are editing, the editor keeps your draft and asks before overwriting the received version. Changes that have not reached this tab yet cannot trigger a warning.
-- If another tab deletes a note with unsaved edits, copy the draft into a new note before leaving. Deleting this local draft discards the copy in this tab.
-- Each deletion and its history entry are written together. For bulk deletion, notes are processed one at a time.
-
-## Local checks
-
-GitHub Pages uses the root `index.html` and `main.js`. The Node server serves a separate editor from `public/`.
-
-Use Node.js 24.15 or newer in the 24.x line and pnpm. Run `pnpm install --frozen-lockfile`, `pnpm run check`, then `pnpm test`. Tests load the Pages editor with a simulated Firebase client and do not access live notes.
-
----
-
-## Troubleshooting
-
-- **Login failed (`auth/api-key-not-valid`)**: your `firebaseConfig` still has wrong or placeholder values.
-- **Login failed (`auth/invalid-credential`)**: wrong email/password or user account not created.
-- **No notes visible / write errors**: Firestore rules were not applied.
-- **The query requires an index**: fixed in current code by removing the composite-index query pattern.
-- **Admin dashboard not visible**: check `ADMIN_EMAILS` in `main.js` and `isAdmin()` email list in Firestore rules, then logout/login.
-- **Admin can login but sees permission errors / no data**: Firestore Rules `isAdmin()` email mismatch or rules not published yet.
-- **Delete is visible but All user commits is empty**: make sure `admin_commits` rules block is added and published.
-- **일반 유저가 노트 생성 시 권한 오류**: 최신 코드에서는 `admin_commits` 실패가 노트 생성을 막지 않도록 처리되어야 합니다. 최신 버전으로 배포했는지 확인하세요.
-- **새 노트 생성 시 권한 오류가 계속 뜸**: 브라우저 재시작 문제가 아니라 규칙/코드 버전 문제일 가능성이 큽니다. 최신 배포본으로 교체 후 다시 확인하세요.
-- **Delete history does not auto-clean after 30 days**: update Firestore Rules so admin can delete `audit_logs` entries.
-- **관리자 화면 글자가 영어/에러가 애매함**: 최신 코드에서는 주요 오류 메시지를 한국어로 변환해 보여줍니다.
+테스트는 `127.0.0.1:18080`의 `demo-note` 프로젝트에서 `verify_` 접두사가 붙은 테스트 데이터로 계정 격리, 첨부 저장, 휴지통 복원, 만료 데이터 정리를 검증합니다. 테스트 UID가 포함된 규칙은 운영에 게시하지 마세요.

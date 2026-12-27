@@ -1,0 +1,144 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // The owner writes note content. The worker UID is a Firebase Auth identifier,
+    // never a password. Substitute the provisioned UID before publishing.
+    function cleaner() {
+      return request.auth != null && request.auth.uid == '__CLEANER_UID__';
+    }
+    function member() {
+      return request.auth != null && !cleaner();
+    }
+    function admin() {
+      return member() && request.auth.token.email == 'admin@f1959.com';
+    }
+    function owns(d) {
+      return member() && d.ownerUid == request.auth.uid;
+    }
+    function cutoff() {
+      return request.time - duration.value(7, 'd');
+    }
+    function notePath(id) {
+      return /databases/$(database)/documents/notes/$(id);
+    }
+    function expired(d) {
+      return d.get('trashedAt', null) is timestamp && d.trashedAt <= cutoff();
+    }
+    function relayId(id) {
+      return id.matches('chromemail-[0-9a-f]{64}');
+    }
+    // Delivery removes only the untouched relay parent. Its immutable,
+    // matching history entry is deliberately retained after delivery.
+    function deliveredRelay(id, d) {
+      let eventId = id.split('-')[1];
+      let entry = get(/databases/$(database)/documents/notes/$(id)/commits/$(eventId)).data;
+      return d.keys().hasOnly(['ownerUid', 'title', 'content', 'updatedBy', 'updatedAt'])
+        && d.updatedBy == 'ChromeMail' && d.title == 'ChromeMail ' + eventId
+        && d.updatedAt is timestamp && d.content is string
+        && entry.ownerUid == d.ownerUid && entry.actorEmail == request.auth.token.email
+        && entry.author == 'ChromeMail' && entry.message == 'ChromeMail relay v1 ' + eventId
+        && entry.titleSnapshot == d.title && entry.contentSnapshot == d.content
+        && entry.ts is timestamp;
+    }
+    // Old hard-deleted notes may only have an audit entry and child records.
+    // An absent relay parent alone never makes its history eligible for cleanup.
+    function gone(id) {
+      return exists(notePath(id)) ? expired(get(notePath(id)).data) : !relayId(id);
+    }
+    function activeOwner(id) {
+      let parent = get(notePath(id)).data;
+      return owns(parent) && parent.get('trashedAt', null) == null;
+    }
+    function validFile(f) {
+      return f is map && f.keys().hasOnly(['id','name','size','type','chunks'])
+        && f.id is string && f.name is string && f.type is string
+        && f.size is int && f.size >= 0 && f.size <= 4194304
+        && f.chunks is int && f.chunks > 0 && f.chunks <= 8;
+    }
+    function validFiles(a) {
+      let n = a.size();
+      return a is list && n <= 8
+        && (n < 1 || validFile(a[0])) && (n < 2 || validFile(a[1]))
+        && (n < 3 || validFile(a[2])) && (n < 4 || validFile(a[3]))
+        && (n < 5 || validFile(a[4])) && (n < 6 || validFile(a[5]))
+        && (n < 7 || validFile(a[6])) && (n < 8 || validFile(a[7]));
+    }
+    function metadata(d) {
+      return d.get('folder','') is string && d.get('pinned',false) is bool
+        && d.get('revision',0) is int && d.get('revision',0) >= 0
+        && validFiles(d.get('attachments',[]));
+    }
+    // Legacy notes have no revision, trash marker or attachment manifest.
+    function validNote(d) {
+      return owns(d) && d.keys().hasOnly(['title','content','ownerUid','updatedAt',
+        'updatedBy','folder','pinned','revision','attachments','trashedAt','restoreKey'])
+        && d.title is string && d.content is string && d.updatedAt is timestamp
+        && d.get('updatedBy','') is string && d.get('restoreKey','') is string && metadata(d);
+    }
+    function edit(before, after) {
+      let oldTrash = before.get('trashedAt',null);
+      let newTrash = after.get('trashedAt',null);
+      let fields = after.diff(before).affectedKeys();
+      return owns(before) && validNote(after)
+        && after.get('revision',0) >= before.get('revision',0)
+        && (after.updatedAt == before.updatedAt || after.updatedAt == request.time)
+        && ((oldTrash == null && newTrash == null)
+          || (fields.hasOnly(['revision','trashedAt'])
+            && ((oldTrash == null && newTrash == request.time)
+              || (oldTrash is timestamp && oldTrash > cutoff() && newTrash == null))));
+    }
+    // Snapshots are immutable. Imported versions can have historical timestamps.
+    function snapshot(d) {
+      return owns(d) && d.keys().hasOnly(['ownerUid','noteId','actorEmail','author','message',
+        'titleSnapshot','contentSnapshot','ts','attachments','folder','pinned','revision'])
+        && d.actorEmail == request.auth.token.email && d.author is string
+        && d.message is string && d.titleSnapshot is string && d.contentSnapshot is string
+        && d.ts is timestamp && metadata(d);
+    }
+    function part(id,d) {
+      return id.matches('part-[A-Za-z0-9_-]+-[0-7]') && owns(d)
+        && d.keys().hasOnly(['ownerUid','kind','bytes']) && d.kind == 'part'
+        && d.bytes is string && d.bytes.size() <= 699052;
+    }
+
+    match /notes/{noteId} {
+      allow get: if cleaner() ? (!exists(notePath(noteId)) || expired(resource.data))
+        : (admin() || owns(resource.data));
+      allow list: if admin() || owns(resource.data) || (cleaner() && resource.data.trashedAt <= cutoff());
+      allow create: if validNote(request.resource.data)
+        && request.resource.data.get('trashedAt',null) == null
+        && request.resource.data.updatedAt == request.time;
+      allow update: if edit(resource.data,request.resource.data);
+      allow delete: if (cleaner() && expired(resource.data))
+        || (owns(resource.data) && relayId(noteId) && deliveredRelay(noteId,resource.data));
+
+      match /commits/{commitId} {
+        allow read: if admin() || (member() && owns(get(notePath(noteId)).data));
+        allow create: if member() && activeOwner(noteId)
+          && (part(commitId,request.resource.data) || snapshot(request.resource.data));
+        allow read, delete: if cleaner() && gone(noteId);
+      }
+    }
+
+    match /audit_logs/{logId} {
+      function validAudit(d) {
+        return d.keys().hasOnly(['type','noteId','noteTitle','actorUid','actorEmail','deletedContent','deletedAt'])
+          && d.type == 'note_trashed' && d.actorUid == request.auth.uid
+          && d.actorEmail == request.auth.token.email && d.deletedAt == request.time
+          && d.noteTitle is string && d.deletedContent is string && d.noteId is string
+          && activeOwner(d.noteId) && getAfter(notePath(d.noteId)).data.trashedAt == request.time;
+      }
+      allow create: if member() && validAudit(request.resource.data);
+      allow read: if admin() || (cleaner() && resource.data.deletedAt <= cutoff());
+      allow delete: if cleaner() && resource.data.deletedAt is timestamp && resource.data.deletedAt <= cutoff();
+    }
+
+    match /admin_commits/{commitLogId} {
+      allow create: if member() && snapshot(request.resource.data)
+        && request.resource.data.ts == request.time && request.resource.data.noteId is string
+        && activeOwner(request.resource.data.noteId);
+      allow read: if admin();
+      allow read, delete: if cleaner() && gone(resource.data.noteId);
+    }
+  }
+}
