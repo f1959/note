@@ -31,18 +31,32 @@ export async function cleanNotes(project: string, idToken: string) {
   const base = 'https://firestore.googleapis.com/v1/' + root;
   const deadline = Date.now() + 22000;
   const cutoff = Date.now() - KEEP_MS;
-  const stats = { notes: 0, commits: 0, adminCommits: 0, audits: 0, skipped: 0, errors: 0, limited: false };
+  const stats: Record<Metric | 'skipped' | 'errors', number> & {
+    limited: boolean; failures?: Record<string, number>;
+  } = { notes: 0, commits: 0, adminCommits: 0, audits: 0, skipped: 0, errors: 0, limited: false };
   let budget = MAX_DELETES;
+
+  // Never return paths, note data, account details or raw API error messages.
+  function recordError(e: unknown) {
+    const category = e instanceof ApiError ? 'http_' + e.http :
+      e instanceof DOMException && e.name === 'TimeoutError' ? 'timeout' : 'request';
+    const failures = stats.failures ??= {};
+    failures[category] = (failures[category] ?? 0) + 1;
+    stats.errors++;
+  }
 
   async function request(path: string, data?: unknown) {
     const ms = deadline - Date.now();
-    if (ms < 500 || !budget) throw new Stop();
+    // A request started just before the budget expires can succeed remotely
+    // after a local timeout. Allow the last request to finish within pg_net's
+    // 60s timeout, then resume the remaining records at the next invocation.
+    if (ms < 1000 || !budget) throw new Stop();
     const response = await fetch(base + path, {
       method: data === undefined ? 'GET' : 'POST',
       headers: { Authorization: 'Bearer ' + idToken, 'Content-Type': 'application/json' },
       body: data === undefined ? undefined : JSON.stringify(data),
       redirect: 'error',
-      signal: AbortSignal.timeout(Math.min(ms, 7500))
+      signal: AbortSignal.timeout(7500)
     });
     const result = await response.json();
     if (!response.ok) throw new ApiError(response.status, result?.error?.status || '');
@@ -147,7 +161,9 @@ export async function cleanNotes(project: string, idToken: string) {
           if (!validId(id)) { stats.skipped++; continue; }
           const state = await parentState(id);
           if (state === 'pending') { stats.skipped++; continue; }
-          if (state === 'missing') await drainHistory(id);
+          // ChromeMail retains its immutable delivery receipt after removing
+          // the relay parent. The security rules protect that history too.
+          if (state === 'missing' && !/^chromemail-[0-9a-f]{64}$/.test(id)) await drainHistory(id);
           await remove('audits', [item]);
         } else {
           await drainHistory(identify(item, 'notes'));
@@ -155,7 +171,7 @@ export async function cleanNotes(project: string, idToken: string) {
         }
       } catch (e) {
         if (e instanceof Stop) throw e;
-        stats.errors++;
+        recordError(e);
       }
     }
   }
@@ -164,7 +180,7 @@ export async function cleanNotes(project: string, idToken: string) {
     try { await sweep(collection, field); }
     catch (e) {
       if (e instanceof Stop) { stats.limited = true; break; }
-      stats.errors++;
+      recordError(e);
     }
   }
   return stats;

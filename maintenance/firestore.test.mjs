@@ -113,8 +113,21 @@ test('failed child precondition retains expired parent and audit for the next ru
   put('audit_logs/log', audit('old'));
   const result = await run();
   assert.equal(result.errors, 1);
+  assert.deepEqual(result.failures, { http_409:1 });
   assert.equal(result.skipped, 1);
   assert.deepEqual(deleted, []);
+});
+
+test('expired audit can be removed without touching a delivered relay receipt', async t => {
+  const { put, docs, paths } = mockFirestore(t);
+  const id = 'chromemail-' + 'd'.repeat(64);
+  put('notes/' + id + '/commits/receipt');
+  put('audit_logs/old', audit(id));
+  const result = await run();
+  assert.equal(result.audits, 1);
+  assert.equal(result.errors, 0);
+  assert.equal(paths.some(p => p.includes('/commits')), false);
+  assert.ok(docs.has('notes/' + id + '/commits/receipt'));
 });
 
 test('per-run budget leaves a durable retry marker and next run resumes', async t => {
