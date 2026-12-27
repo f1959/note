@@ -43,6 +43,7 @@ const db = getFirestore(app);
 const loginCard = document.getElementById('loginCard');
 const appCard = document.getElementById('appCard');
 const emailInput = document.getElementById('emailInput');
+const passwordInput = document.getElementById('passwordInput');
 const loginBtn = document.getElementById('loginBtn');
 const loginStatus = document.getElementById('loginStatus');
 
@@ -69,10 +70,6 @@ const adminCommitsPage = document.getElementById('adminCommitsPage');
 const adminDeletesRefreshBtn = document.getElementById('adminDeletesRefreshBtn');
 const adminDeletesMoreBtn = document.getElementById('adminDeletesMoreBtn');
 const adminDeletesPage = document.getElementById('adminDeletesPage');
-const adminPasswordModal = document.getElementById('adminPasswordModal');
-const adminPasswordModalInput = document.getElementById('adminPasswordModalInput');
-const adminPasswordConfirmBtn = document.getElementById('adminPasswordConfirmBtn');
-const adminPasswordCancelBtn = document.getElementById('adminPasswordCancelBtn');
 const detailModal = document.getElementById('detailModal');
 const detailModalTitle = document.getElementById('detailModalTitle');
 const detailModalContent = document.getElementById('detailModalContent');
@@ -80,6 +77,10 @@ const detailModalDownloadBtn = document.getElementById('detailModalDownloadBtn')
 const detailModalCloseBtn = document.getElementById('detailModalCloseBtn');
 const noteSearch = document.getElementById('noteSearch');
 const folderFilter = document.getElementById('folderFilter');
+const renameFolderBtn = document.getElementById('renameFolderBtn');
+const renameFolderDialog = document.getElementById('renameFolderDialog');
+const renameFolderInput = document.getElementById('renameFolderInput');
+const renameFolderError = document.getElementById('renameFolderError');
 const deleteFolderBtn = document.getElementById('deleteFolderBtn');
 const folderList = document.getElementById('folderList');
 const folderInput = document.getElementById('folderInput');
@@ -99,6 +100,7 @@ let savingId = null;
 let copying = false;
 let pendingWrite = false;
 let listBusy = false;
+let renamePlan = null;
 let noteView = 'all';
 let draftUid = null;
 let storageFailed = false;
@@ -120,7 +122,6 @@ let adminDeletesHasMore = true;
 let noteSelectionMode = false;
 let selectedNoteIds = new Set();
 
-const ADMIN_IDS = ADMIN_EMAILS.map((email) => email.split('@')[0].toLowerCase());
 const ADMIN_PAGE_SIZE = 10;
 const DAY = 24 * 60 * 60 * 1000;
 let detailDownloadName = 'detail.txt';
@@ -183,9 +184,14 @@ function visibleNotes() {
 
 function updateFolderAction() {
   const folder = folderFilter.value.slice(1);
-  deleteFolderBtn.hidden = noteView === 'trash';
-  deleteFolderBtn.disabled = !folder || noteView === 'trash' || noteSelectionMode ||
-    listBusy || !!savingId || copying || newNoteBtn.disabled;
+  for (const button of [renameFolderBtn, deleteFolderBtn]) {
+    button.hidden = noteView === 'trash';
+    button.disabled = !folder || noteView === 'trash' || noteSelectionMode ||
+      listBusy || !!savingId || copying || newNoteBtn.disabled;
+  }
+  renameFolderBtn.parentElement.hidden = noteView === 'trash';
+  renameFolderBtn.title = noteSelectionMode ? '선택 모드를 종료하세요.' :
+    folder ? '선택한 폴더의 이름을 변경합니다.' : '이름을 변경할 폴더를 먼저 선택하세요.';
   deleteFolderBtn.title = noteSelectionMode ? '선택 모드를 종료하세요.' :
     folder ? '폴더 안의 노트를 미분류로 옮깁니다.' : '삭제할 폴더를 먼저 선택하세요.';
 }
@@ -203,7 +209,12 @@ function refreshFolders() {
     folderList.append(new Option(name, name));
   }
   folderFilter.value = previous;
-  if (folderFilter.selectedIndex < 0) folderFilter.value = '';
+  if (folderFilter.selectedIndex < 0) {
+    // Follow a completed rename even if the listener fires before the transaction resolves.
+    const follow = renamePlan?.destination && previous === '/' + renamePlan.folder &&
+      folders.includes(renamePlan.destination);
+    folderFilter.value = follow ? '/' + renamePlan.destination : '';
+  }
   updateFolderAction();
 }
 
@@ -757,19 +768,19 @@ async function tryWriteAdminCommit(entry) {
 
 // A folder-only move should neither discard edits nor put the note back in
 // the old folder on the next save. Keep explicit draft moves and real conflicts.
-function syncUnfiledDraft(note) {
-  if (note.localOnly || note.trashedAt || note.folder) return;
+function syncFolderDraft(note) {
+  if (note.localOnly || note.trashedAt) return;
   const draft = drafts.get(note.id);
   const base = draft?.base;
-  if (!base?.folder || note.revision !== base.revision + 1 ||
-      !sameData(note, { ...base, folder: '' })) return;
-  if (draft.folder === base.folder) draft.folder = '';
+  if (!base?.folder || note.folder === base.folder || note.revision !== base.revision + 1 ||
+      !sameData(note, { ...base, folder: note.folder })) return;
+  if (draft.folder === base.folder) draft.folder = note.folder;
   draft.base = { ...noteFields(note), revision: note.revision };
   storeDraft(note.id, draft);
 }
 
 function refreshList() {
-  for (const note of notes) syncUnfiledDraft(note);
+  for (const note of notes) syncFolderDraft(note);
   notes.sort(byUpdatedDesc);
   refreshFolders();
   const shown = visibleNotes();
@@ -778,18 +789,69 @@ function refreshList() {
   updateSelectModeUi();
 }
 
-async function deleteFolder() {
-  const currentSession = session;
+function selectedFolder() {
   const user = getUser();
   const folder = folderFilter.value.slice(1);
-  if (!user || !folder || deleteFolderBtn.disabled || noteView === 'trash') return;
+  if (!user || !folder || renameFolderBtn.disabled || deleteFolderBtn.disabled || noteView === 'trash') return;
   // Freeze the confirmed set, including matches hidden by search or favorites.
   const targets = notes.filter(note => note.ownerUid === user.uid && !note.trashedAt &&
     !note.localOnly && note.folder === folder);
-  if (!targets.length || !window.confirm(
+  if (targets.length) return { folder, targets };
+}
+
+function openFolderRename() {
+  const plan = selectedFolder();
+  if (!plan || renameFolderDialog.open) return;
+  renamePlan = plan;
+  document.getElementById('renameFolderInfo').textContent =
+    `“${plan.folder}” 폴더의 노트 ${plan.targets.length}개에 적용합니다. 검색과 즐겨찾기에서 보이지 않는 노트도 포함됩니다.`;
+  renameFolderInput.value = plan.folder;
+  renameFolderError.textContent = '';
+  renameFolderDialog.showModal();
+  renameFolderInput.select();
+}
+
+function submitFolderRename(event) {
+  event.preventDefault();
+  if (!renameFolderDialog.open || !renamePlan) return;
+  const { folder, targets } = renamePlan;
+  const current = selectedFolder();
+  const ids = new Set(current?.targets.map(note => note.id));
+  if (current?.folder !== folder || ids.size !== targets.length || targets.some(note => !ids.has(note.id))) {
+    renameFolderDialog.close();
+    setStatus('폴더의 노트가 변경되었습니다. 목록을 확인한 뒤 다시 시도하세요.', true);
+    return;
+  }
+  const name = renameFolderInput.value.trim().normalize('NFC');
+  let error;
+  if (!name || name.length > renameFolderInput.maxLength) error = '폴더 이름을 1~80자로 입력하세요.';
+  else if (name === folder.normalize('NFC')) error = '현재 이름과 다른 이름을 입력하세요.';
+  else if (['미분류', '모든 폴더'].includes(name)) error = '필터 이름은 사용할 수 없습니다.';
+  else if (notes.some(note => !note.trashedAt && !note.localOnly && note.folder.trim().normalize('NFC') === name)) {
+    error = '이미 사용 중인 폴더 이름입니다. 다른 이름을 입력하세요.';
+  }
+  if (error) {
+    renameFolderError.textContent = error;
+    renameFolderInput.focus();
+    return;
+  }
+  renamePlan.destination = name;
+  renameFolderDialog.close();
+  moveFolderNotes(renamePlan);
+}
+
+function deleteFolder() {
+  const plan = selectedFolder();
+  if (!plan) return;
+  const { folder, targets } = plan;
+  if (!window.confirm(
     `“${folder}” 폴더를 삭제할까요?\n\n검색과 즐겨찾기 필터에 관계없이 이 폴더의 노트 ${targets.length}개를 모두 미분류로 옮깁니다. 노트와 첨부 파일은 그대로 보관됩니다.`
   )) return;
+  moveFolderNotes(plan);
+}
 
+async function moveFolderNotes({ folder, targets, destination = '' }) {
+  const currentSession = session;
   rememberDraft();
   listBusy = true;
   newNoteBtn.disabled = true;
@@ -800,9 +862,9 @@ async function deleteFolder() {
     const batchSize = 50;
     for (let start = 0; start < targets.length; start += batchSize) {
       const batch = targets.slice(start, start + batchSize);
-      setStatus(`미분류로 옮기는 중… ${moved}/${targets.length}`);
+      setStatus(`${destination ? '폴더 이름을 변경하는 중' : '미분류로 옮기는 중'}… ${moved}/${targets.length}`);
       await transactNotes(batch, (tx, ref, note) => {
-        tx.update(ref, { folder: '', revision: note.revision + 1 });
+        tx.update(ref, { folder: destination, revision: note.revision + 1 });
       });
       if (currentSession !== session) return;
       moved += batch.length;
@@ -812,19 +874,21 @@ async function deleteFolder() {
       notes = notes.map(note => {
         const before = originals.get(note.id);
         return before && !note.trashedAt && !note.localOnly && sameVersion(note, before)
-          ? { ...note, folder: '', revision: note.revision + 1 } : note;
+          ? { ...note, folder: destination, revision: note.revision + 1 } : note;
       });
       refreshList();
     }
     const remaining = notes.some(note => !note.trashedAt && !note.localOnly && note.folder === folder);
-    setStatus(remaining ? `노트 ${moved}개를 옮겼습니다. 새로 추가된 노트가 있어 폴더가 남아 있습니다.` :
-      `“${folder}” 폴더를 삭제하고 노트 ${moved}개를 미분류로 옮겼습니다.`);
+    if (remaining) setStatus(`노트 ${moved}개를 옮겼습니다. 새로 추가된 노트가 있어 기존 폴더가 남아 있습니다.`);
+    else if (destination) setStatus(`폴더 이름을 변경했습니다. “${folder}” → “${destination}” · 노트 ${moved}개`);
+    else setStatus(`“${folder}” 폴더를 삭제하고 노트 ${moved}개를 미분류로 옮겼습니다.`);
   } catch (err) {
     if (currentSession === session) {
       setStatus((moved ? `노트 ${moved}개를 옮긴 후 중단했습니다. ` : '') + toKoreanErrorMessage(err), true);
     }
   } finally {
     if (currentSession === session) {
+      renamePlan = null;
       listBusy = false;
       newNoteBtn.disabled = false;
       updateEditorState();
@@ -1079,34 +1143,6 @@ async function loadMoreAdminDeletes(reset = false) {
   }
 }
 
-function openAdminPasswordModal() {
-  return new Promise((resolve) => {
-    adminPasswordModal.classList.remove('hidden');
-    adminPasswordModalInput.value = '';
-    adminPasswordModalInput.focus();
-
-    const cleanup = () => {
-      adminPasswordConfirmBtn.removeEventListener('click', onConfirm);
-      adminPasswordCancelBtn.removeEventListener('click', onCancel);
-      adminPasswordModal.classList.add('hidden');
-    };
-
-    const onConfirm = () => {
-      const value = adminPasswordModalInput.value;
-      cleanup();
-      resolve(value || null);
-    };
-
-    const onCancel = () => {
-      cleanup();
-      resolve(null);
-    };
-
-    adminPasswordConfirmBtn.addEventListener('click', onConfirm);
-    adminPasswordCancelBtn.addEventListener('click', onCancel);
-  });
-}
-
 function openDetailModal(title, content, filename) {
   detailModalTitle.textContent = title;
   detailModalContent.value = content;
@@ -1118,33 +1154,35 @@ function closeDetailModal() {
   detailModal.classList.add('hidden');
 }
 
-loginBtn.addEventListener('click', async () => {
+document.getElementById('loginForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (loginBtn.disabled) return;
   loginStatus.textContent = '';
-
+  const idValue = emailInput.value.trim().toLowerCase();
+  if (!idValue || !passwordInput.value) {
+    loginStatus.textContent = '아이디와 비밀번호를 입력하세요.';
+    (idValue ? passwordInput : emailInput).focus();
+    return;
+  }
+  const email = idValue.includes('@') ? idValue : `${idValue}@${EMAIL_DOMAIN}`;
+  loginBtn.disabled = true;
+  loginBtn.textContent = '로그인 중…';
+  emailInput.readOnly = passwordInput.readOnly = true;
   try {
-    const idValue = emailInput.value.trim().toLowerCase();
-    if (!idValue) {
-      loginStatus.textContent = 'Please enter ID.';
-      loginStatus.style.color = '#f87171';
-      return;
-    }
-
-    const email = idValue.includes('@') ? idValue : `${idValue}@${EMAIL_DOMAIN}`;
-    const idPart = idValue.includes('@') ? idValue.split('@')[0] : idValue;
-    const isAdminLogin = ADMIN_IDS.includes(idPart) || ADMIN_EMAILS.includes(email);
-
-    const password = isAdminLogin ? await openAdminPasswordModal() : idPart;
-    if (isAdminLogin && !password) {
-      loginStatus.textContent = '관리자 비밀번호를 입력해주세요.';
-      loginStatus.style.color = '#f87171';
-      return;
-    }
-
-    await signInWithEmailAndPassword(auth, email, password);
+    await signInWithEmailAndPassword(auth, email, passwordInput.value);
     emailInput.value = '';
   } catch (err) {
-    loginStatus.textContent = `로그인 실패: ${toKoreanErrorMessage(err)}`;
-    loginStatus.style.color = '#f87171';
+    loginStatus.textContent = err?.code === 'auth/network-request-failed'
+      ? '네트워크 연결을 확인하고 다시 시도하세요.'
+      : err?.code === 'auth/too-many-requests'
+        ? '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.'
+        : '로그인에 실패했습니다. 아이디와 비밀번호를 확인하세요.';
+  } finally {
+    passwordInput.value = '';
+    emailInput.readOnly = passwordInput.readOnly = false;
+    loginBtn.disabled = false;
+    loginBtn.textContent = '로그인';
+    if (loginStatus.textContent) passwordInput.focus();
   }
 });
 
@@ -1195,6 +1233,13 @@ function filterNotes() {
 }
 noteSearch.addEventListener('input', filterNotes);
 folderFilter.addEventListener('change', filterNotes);
+renameFolderBtn.addEventListener('click', openFolderRename);
+document.getElementById('renameFolderForm').addEventListener('submit', submitFolderRename);
+document.getElementById('renameFolderCancel').addEventListener('click', () => renameFolderDialog.close());
+renameFolderInput.addEventListener('input', () => { renameFolderError.textContent = ''; });
+renameFolderDialog.addEventListener('close', () => {
+  if (!renameFolderDialog.open && !renamePlan?.destination) renamePlan = null;
+});
 deleteFolderBtn.addEventListener('click', deleteFolder);
 originalBtn.addEventListener('click', () => {
   const note = getSelectedNote();
@@ -1299,6 +1344,11 @@ try {
 
 onAuthStateChanged(auth, async (user) => {
   const currentSession = ++session;
+  renamePlan = null;
+  if (renameFolderDialog.open) renameFolderDialog.close();
+  renameFolderInput.value = '';
+  renameFolderError.textContent = '';
+  document.getElementById('renameFolderInfo').textContent = '';
   clearRealtime();
   notes = [];
   selectedNoteId = null;
@@ -1313,7 +1363,8 @@ onAuthStateChanged(auth, async (user) => {
   renderNotes();
   clearEditorPanels();
   authorInput.value = '';
-  adminPasswordModalInput.value = '';
+  passwordInput.value = '';
+  loginStatus.textContent = '';
   newNoteBtn.disabled = false;
   isAdmin = false;
   hideAdminPanel();

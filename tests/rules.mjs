@@ -211,6 +211,8 @@ await check('admin time-range search and ordinary user restrictions', async () =
 });
 await check('trash and its history remain read-only until restored', async () => {
   await commit(user, [put(live, { content:'editing while trashed' }, { patch:true })], 403);
+  await commit(user, [put(live, { folder:'Renamed', revision:4 }, { patch:true })], 403);
+  assert.equal((await get(user, live)).fields.folder.stringValue, 'Work');
   await commit(user, [put(live + '/commits/late', snapshot(fixturePrefix + 'live'), { serverTime:['ts'] })], 403);
   await commit(user, [remove(live)], 403);
 });
@@ -236,21 +238,31 @@ await check('legacy note upgrades and backup import metadata are accepted', asyn
   assert.equal((await get(user, imported)).fields.restoreKey.stringValue, 'fixture');
 });
 
-await check('only the owner can unfile two notes together, preserving history and attachments', async () => {
-  const before = await Promise.all([live, legacy, history, activeChunk].map(ref => get(user, ref)));
-  const moves = [live, legacy].map((ref, i) => {
-    const original = before[i].fields;
-    assert.equal(original.folder.stringValue, 'Work');
-    return put(ref, { folder:'', revision:Number(original.revision.integerValue) + 1 }, { patch:true });
+for (const [action, from, folder] of [['rename', 'Work', '설계'], ['remove', '설계', '']]) {
+  await check('only the owner can ' + action + ' a folder on two notes, preserving pins, history and attachments', async () => {
+    const priorHistory = await get(user, history);
+    const priorChunk = await get(user, activeChunk);
+    const refs = [live, legacy];
+    const before = await Promise.all(refs.map(async ref => (await get(user, ref)).fields));
+    const writes = refs.map((ref, i) => {
+      assert.equal(before[i].folder.stringValue, from);
+      assert.equal(before[i].pinned.booleanValue, true);
+      return put(ref, { folder, revision:Number(before[i].revision.integerValue) + 1 }, { patch:true });
+    });
+    await commit(other, writes, 403);
+    const { transaction } = await call(user, ':beginTransaction', { options:{ readWrite:{} } });
+    const rows = await call(user, ':batchGet', { documents:refs.map(name), transaction });
+    for (const [i, ref] of refs.entries()) {
+      assert.deepEqual(rows.find(row => row.found?.name === name(ref))?.found.fields, before[i]);
+    }
+    await call(user, ':commit', { writes, transaction });
+    for (const [i, ref] of refs.entries()) {
+      assert.deepEqual((await get(user, ref)).fields, { ...before[i], ...writes[i].update.fields });
+    }
+    assert.deepEqual(await get(user, history), priorHistory);
+    assert.deepEqual(await get(user, activeChunk), priorChunk);
   });
-  await commit(other, moves, 403);
-  await commit(user, moves);
-  for (const [i, ref] of [live, legacy].entries()) {
-    assert.deepEqual((await get(user, ref)).fields, { ...before[i].fields, ...moves[i].update.fields });
-  }
-  assert.deepEqual(await get(user, history), before[2]);
-  assert.deepEqual(await get(user, activeChunk), before[3]);
-});
+}
 
 await check('relay owner may delete only the confirmed unchanged parent, never an ordinary note', async () => {
   const { parent, child, envelope, entry } = delivered;

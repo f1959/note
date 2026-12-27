@@ -77,7 +77,7 @@ function tools(t) {
   addons.refresh();
   function logout() { session++; user = null; addons.onAuth(); }
   function uploadArchive(raw) {
-    const input = w.document.querySelector('dialog input[type=file]');
+    const input = w.document.querySelector('dialog[open] input[type=file]');
     Object.defineProperty(input, 'files', { value: [{ text: async () => raw }], configurable: true });
     input.dispatchEvent(new w.Event('change'));
   }
@@ -195,7 +195,7 @@ test('backup contains saved versions, omitted drafts, and confirms restore only 
   assert.equal(restored.ownerUid, 'owner');
   uploadArchive(raw);
   await nextTurn();
-  assert.match(w.document.querySelector('dialog').textContent, /복원할 노트 0개/);
+  assert.match(w.document.querySelector('dialog[open]').textContent, /복원할 노트 0개/);
 });
 
 test('a removed attachment and its old folder survive backup, validation and import', async t => {
@@ -214,7 +214,7 @@ test('a removed attachment and its old folder survive backup, validation and imp
   archive.notes[0].parts = {};
   uploadArchive(JSON.stringify(archive));
   await nextTurn();
-  assert.match(w.document.querySelector('dialog').textContent, /첨부 조각이 누락/);
+  assert.match(w.document.querySelector('dialog[open]').textContent, /첨부 조각이 누락/);
   assert.equal(writes.length, 0);
   uploadArchive(raw);
   await nextTurn();

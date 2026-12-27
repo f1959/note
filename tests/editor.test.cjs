@@ -14,11 +14,17 @@ const timestamp = (ms = Date.now()) => ({ toDate: () => new Date(ms) });
 async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, beforeRetry, addons } = {}) {
   const { window } = new JSDOM(html, { runScripts: 'outside-only', url: 'https://notes.invalid/' });
   t.after(() => window.close());
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  window.HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+    this.dispatchEvent(new window.Event('close'));
+  };
   for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value);
   if (addons === true) window.eval(read('addons.js'));
   else if (addons) window.installNoteAddons = addons;
   const el = id => window.document.getElementById(id);
-  const auth = { currentUser: { uid, email: 'a@example.org' } };
+  const auth = { currentUser: uid ? { uid, email: 'a@example.org' } : null };
+  const signIn = t.mock.fn(async () => {});
   const records = { a: { title: 'A', content: 'saved A', ownerUid: uid }, b: { title: 'B', content: 'saved B', ownerUid: uid } };
   const listeners = new Map();
   const writes = [];
@@ -29,6 +35,7 @@ async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, be
   const sdk = {
     Timestamp: { fromDate: d => timestamp(+d) }, getDoc() {},
     initializeApp() {}, getAuth: () => auth, getFirestore: () => ({}),
+    signInWithEmailAndPassword: signIn,
     onAuthStateChanged(_, listener) { authChanged = listener; },
     getDocs: async () => ({ empty: false }),
     collection: (_, ...parts) => parts.join('/'),
@@ -73,7 +80,7 @@ async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, be
   window.prompt = () => 'C';
   window.Function(...Object.keys(sdk), script)(...Object.values(sdk));
   await authChanged(auth.currentUser);
-  emit();
+  if (auth.currentUser) emit();
   function select(title) {
     [...el('noteList').querySelectorAll('strong')].find(row => row.textContent === title).click();
   }
@@ -87,8 +94,88 @@ async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, be
     assert.equal(el('folderFilter').value, value);
     el('folderFilter').dispatchEvent(new window.Event('change'));
   }
-  return { window, el, records, emit, edit, select, writes, auth, authChanged, view, listeners, filterFolder };
+  return { window, el, records, emit, edit, select, writes, auth, authChanged, signIn, view, listeners, filterFolder };
 }
+
+test('login requires an explicit password even when the form is submitted without native validation', async t => {
+  const { el, edit, window, signIn } = await openEditor(t, { uid: null });
+  const form = el('loginForm');
+  const password = el('passwordInput');
+  assert.equal(password.type, 'password');
+  assert.equal(password.autocomplete, 'current-password');
+  assert.ok(password.required && el('emailInput').required);
+  assert.equal(password.value, '');
+  assert.equal(el('emailInput').value, '');
+  for (const account of ['reader', 'admin']) {
+    edit('emailInput', account);
+    assert.equal(form.checkValidity(), false);
+    el('loginBtn').click();
+    const submit = new window.Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(submit);
+    assert.equal(submit.defaultPrevented, true);
+    assert.match(el('loginStatus').textContent, /비밀번호/);
+  }
+  edit('emailInput', '   ');
+  edit('passwordInput', 'entered');
+  el('loginBtn').click();
+  await nextTurn();
+  assert.equal(signIn.mock.callCount(), 0);
+});
+
+for (const [account, expected] of [
+  ['  ReAder  ', 'reader@f1959.com'],
+  ['  User@Example.ORG  ', 'user@example.org'],
+  ['ADMIN', 'admin@f1959.com']
+]) {
+  test('login normalizes ' + expected + ' and forwards the entered password unchanged only once', async t => {
+    const { el, edit, auth, signIn, window } = await openEditor(t, { uid: null });
+    const pending = Promise.withResolvers();
+    signIn.mock.mockImplementation(() => pending.promise);
+    edit('emailInput', account);
+    edit('passwordInput', '  Fixture Text  ');
+    el('loginBtn').click();
+    assert.ok(el('loginBtn').disabled);
+    assert.ok(el('emailInput').readOnly && el('passwordInput').readOnly);
+    el('loginForm').dispatchEvent(new window.Event('submit', { cancelable: true }));
+    assert.equal(signIn.mock.callCount(), 1);
+    const [client, email, password] = signIn.mock.calls[0].arguments;
+    assert.equal(client, auth);
+    assert.equal(email, expected);
+    assert.equal(password, '  Fixture Text  ');
+    pending.resolve();
+    await nextTurn();
+    assert.equal(el('passwordInput').value, '');
+    assert.equal(el('emailInput').value, '');
+    assert.equal(el('loginStatus').textContent, '');
+    assert.equal(el('loginBtn').disabled, false);
+    assert.equal(el('passwordInput').readOnly, false);
+    assert.equal(el('emailInput').readOnly, false);
+  });
+}
+
+test('failed logins clear the password, allow retry and hide account-specific Firebase errors', async t => {
+  const { el, edit, signIn } = await openEditor(t, { uid: null });
+  edit('emailInput', 'reader');
+  const messages = [];
+  for (const code of ['auth/user-not-found', 'auth/wrong-password']) {
+    signIn.mock.mockImplementation(async () => {
+      throw Object.assign(new Error('Private provider detail ' + code), { code });
+    });
+    edit('passwordInput', 'Fixture Text');
+    el('loginBtn').click();
+    await nextTurn();
+    const message = el('loginStatus').textContent;
+    assert.ok(message);
+    assert.doesNotMatch(message, /Private provider detail|auth\/|Fixture Text/);
+    messages.push(message);
+    assert.equal(el('emailInput').value, 'reader');
+    assert.equal(el('passwordInput').value, '');
+    assert.equal(el('passwordInput').readOnly, false);
+    assert.equal(el('loginBtn').disabled, false);
+  }
+  assert.equal(signIn.mock.callCount(), 2);
+  assert.equal(messages[0], messages[1]);
+});
 
 test('unrelated snapshots and note switches preserve an unsaved title and body', async t => {
   const { el, records, edit, emit, select } = await openEditor(t);
@@ -376,6 +463,140 @@ test('search covers title and body, and pinned notes and folders filter independ
   filterFolder('/R&D');
   assert.equal(el('noteList').children.length, 1);
   assert.equal(el('noteList').querySelector('button').getAttribute('aria-current'), 'true');
+});
+
+test('folder rename updates the visible and hidden members exactly once, leaving trash and siblings alone', async t => {
+  const { el, emit, edit, records, view, filterFolder, writes } = await openEditor(t, { addons: true });
+  Object.assign(records.a, { folder: 'Old', pinned: true, revision: 3, attachments: [{ id: 'keep' }] });
+  records.b.folder = 'Old';
+  records.c = { ...records.b, title: 'C', pinned: true };
+  records.d = { ...records.b, title: 'D', trashedAt: timestamp() };
+  records.e = { ...records.b, title: 'E', folder: 'Old 2' };
+  const before = { ...records.a };
+  emit();
+  view('pinned');
+  filterFolder('/Old');
+  edit('noteSearch', 'saved A');
+  assert.equal(el('noteList').children.length, 1);
+  el('renameFolderBtn').click();
+  assert.ok(el('renameFolderDialog').open);
+  assert.equal(el('renameFolderInput').value, 'Old');
+  assert.match(el('renameFolderInfo').textContent, /3개/);
+  edit('renameFolderInput', '  ' + '새 폴더'.normalize('NFD') + '  ');
+  el('renameFolderSubmit').click();
+  assert.equal(el('renameFolderDialog').open, false);
+  assert.ok(el('renameFolderBtn').disabled && el('deleteFolderBtn').disabled);
+  el('renameFolderSubmit').click();
+  el('renameFolderBtn').click();
+  await nextTurn();
+  assert.deepEqual(writes.map(w => w.path).sort(), ['notes/a', 'notes/b', 'notes/c']);
+  for (const { data } of writes) {
+    assert.deepEqual(Object.keys(data).sort(), ['folder', 'revision']);
+    assert.equal(data.folder, '새 폴더');
+  }
+  assert.deepEqual(records.a, { ...before, folder: '새 폴더', revision: 4 });
+  assert.equal(records.d.folder, 'Old');
+  assert.equal(records.e.folder, 'Old 2');
+  assert.equal(el('folderFilter').value, '/새 폴더');
+  assert.equal(el('folderInput').value, '새 폴더');
+  assert.equal(el('noteSearch').value, 'saved A');
+  assert.equal(el('noteList').children.length, 1);
+  assert.equal(el('renameFolderBtn').disabled, false);
+});
+
+test('rename rejects empty, unchanged, reserved, oversized and equivalent names and respects cancellation', async t => {
+  const { el, emit, edit, records, view, writes, filterFolder } = await openEditor(t);
+  records.a.folder = '설계';
+  records.b.folder = '기존';
+  records.c = { ...records.b, title: 'C', trashedAt: timestamp() };
+  emit();
+  assert.ok(el('renameFolderBtn').disabled);
+  filterFolder('/');
+  assert.ok(el('renameFolderBtn').disabled);
+  filterFolder('/설계');
+  el('renameFolderBtn').click();
+  for (const invalid of ['  ', ' 설계 ', '미분류', '모든 폴더', 'x'.repeat(81), '기존'.normalize('NFD')]) {
+    edit('renameFolderInput', invalid);
+    assert.equal(el('renameFolderError').textContent, '');
+    el('renameFolderSubmit').click();
+    assert.ok(el('renameFolderDialog').open);
+    assert.ok(el('renameFolderError').textContent);
+  }
+  edit('renameFolderInput', 'Valid');
+  el('renameFolderCancel').click();
+  assert.equal(el('renameFolderDialog').open, false);
+  view('trash');
+  filterFolder('/기존');
+  assert.ok(el('renameFolderBtn').hidden && el('renameFolderBtn').disabled);
+  await nextTurn();
+  assert.equal(writes.length, 0);
+  assert.equal(records.a.folder, '설계');
+});
+
+test('rename keeps unsaved content and messages while respecting an explicit draft folder change', async t => {
+  const { el, edit, emit, select, records, window, filterFolder } = await openEditor(t);
+  records.a.folder = records.b.folder = 'Old';
+  emit();
+  filterFolder('/Old');
+  select('B');
+  edit('folderInput', 'Draft choice');
+  select('A');
+  edit('editor', 'Uncommitted changes');
+  edit('messageInput', 'Still editing');
+  el('renameFolderBtn').click();
+  edit('renameFolderInput', 'Renamed');
+  el('renameFolderSubmit').click();
+  await nextTurn();
+  assert.equal(records.a.content, 'saved A');
+  assert.equal(el('editor').value, 'Uncommitted changes');
+  assert.equal(el('messageInput').value, 'Still editing');
+  assert.equal(el('folderInput').value, 'Renamed');
+  window.confirm = t.mock.fn(() => false);
+  el('commitBtn').click();
+  await nextTurn();
+  assert.equal(records.a.content, 'Uncommitted changes');
+  assert.equal(records.a.folder, 'Renamed');
+  select('B');
+  assert.equal(records.b.folder, 'Renamed');
+  assert.equal(el('folderInput').value, 'Draft choice');
+  el('commitBtn').click();
+  await nextTurn();
+  assert.equal(records.b.folder, 'Draft choice');
+  assert.equal(window.confirm.mock.callCount(), 0);
+});
+
+test('rename refuses a changed membership even if the folder count stays the same', async t => {
+  const { el, edit, emit, records, filterFolder, writes } = await openEditor(t);
+  records.a.folder = 'Old';
+  emit();
+  filterFolder('/Old');
+  el('renameFolderBtn').click();
+  edit('renameFolderInput', 'New');
+  records.a.folder = 'Other';
+  records.b.folder = 'Old';
+  emit();
+  el('renameFolderSubmit').click();
+  await nextTurn();
+  assert.equal(el('renameFolderDialog').open, false);
+  assert.match(el('appStatus').textContent, /변경되었습니다/);
+  assert.equal(writes.length, 0);
+  assert.equal(records.b.folder, 'Old');
+});
+
+test('a concurrent edit on transaction retry cancels the entire rename batch', async t => {
+  const beforeRetry = records => Object.assign(records.b, { content: 'Remote change', revision: 3 });
+  const { el, edit, emit, records, filterFolder, writes } = await openEditor(t, { beforeRetry });
+  records.a.folder = records.b.folder = 'Old';
+  emit();
+  filterFolder('/Old');
+  el('renameFolderBtn').click();
+  edit('renameFolderInput', 'New');
+  el('renameFolderSubmit').click();
+  await nextTurn();
+  assert.equal(records.a.folder, 'Old');
+  assert.equal(records.b.content, 'Remote change');
+  assert.equal(writes.length, 0);
+  assert.equal(el('renameFolderBtn').disabled, false);
 });
 
 test('only named active folders can be removed and cancellation writes nothing', async t => {

@@ -227,6 +227,14 @@
         max-width: 430px;
         margin: 90px auto;
       }
+      #loginCard h1 { margin-bottom: 20px; }
+      #loginForm { display: grid; gap: 14px; }
+      #loginForm label { display: grid; gap: 6px; font-size: .9rem; }
+      #loginForm input { min-width: 0; }
+      #loginBtn { background: #08745c; padding: 11px; margin-top: 4px; font-weight: 600; }
+      #loginBtn:hover { background: #086450; }
+      #loginStatus { margin: 0; color: #fca5a5; }
+      #loginStatus:empty { display: none; }
 
       .appGrid {
         display: grid;
@@ -311,10 +319,15 @@
       .noteList li.selected { outline-offset: -1px; }
       .sidebarControls { display: grid; gap: 8px; margin: 14px 0 10px; }
       .sidebarControls > * { width: 100%; min-width: 0; }
-      .folderControls { display: flex; align-items: stretch; }
-      #folderFilter { flex: 1; min-width: 0; text-overflow: ellipsis; }
-      #deleteFolderBtn { white-space: nowrap; }
-      #deleteFolderBtn:disabled { color: var(--text-muted); border-color: var(--border); background: transparent; }
+      #folderFilter { text-overflow: ellipsis; }
+      .folderControls { display: flex; }
+      .folderControls button { flex: 1; white-space: nowrap; }
+      .folderControls button:disabled { color: var(--text-muted); border-color: var(--border); background: transparent; }
+      #renameFolderDialog { width: min(420px, 94vw); }
+      #renameFolderInfo { color: var(--text-muted); font-size: .9rem; line-height: 1.6; }
+      #renameFolderInput { width: 100%; margin-top: 6px; }
+      #renameFolderError { color: #fca5a5; font-size: .9rem; margin-top: 6px; }
+      #renameFolderForm .row { justify-content: flex-end; }
       .compact { gap: 6px; }
       .compact button { padding: 7px 11px; font-size: 0.85rem; }
       .compact button[aria-pressed="true"] {
@@ -422,11 +435,17 @@
   <body>
     <div class="container">
       <div id="loginCard" class="card">
-        <div class="row">
-          <input id="emailInput" type="text" aria-label="로그인 ID" style="flex: 1" />
-          <button id="loginBtn" aria-label="Login">→</button>
-        </div>
-        <p id="loginStatus" class="status"></p>
+        <h1>Note 로그인</h1>
+        <form id="loginForm" method="post">
+          <label>아이디 또는 이메일
+            <input id="emailInput" type="text" aria-label="로그인 ID" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+          </label>
+          <label>비밀번호
+            <input id="passwordInput" type="password" autocomplete="current-password" required />
+          </label>
+          <button id="loginBtn" type="submit">로그인</button>
+          <p id="loginStatus" class="status" role="alert"></p>
+        </form>
       </div>
 
       <div id="appCard" class="card hidden">
@@ -447,8 +466,9 @@
             </div>
             <div class="sidebarControls">
               <input id="noteSearch" type="search" placeholder="제목 또는 본문 검색" aria-label="제목 또는 본문 검색" />
-              <div class="folderControls compact">
-                <select id="folderFilter" aria-label="폴더 필터"><option value="">모든 폴더</option></select>
+              <select id="folderFilter" aria-label="폴더 필터"><option value="">모든 폴더</option></select>
+              <div class="folderControls compact" role="group" aria-label="선택한 폴더 관리">
+                <button type="button" id="renameFolderBtn" class="secondary" disabled>이름 변경</button>
                 <button type="button" id="deleteFolderBtn" class="danger" disabled>폴더 삭제</button>
               </div>
               <div id="noteViews" class="row compact" role="group" aria-label="노트 보기">
@@ -524,16 +544,19 @@
       </div>
     </div>
 
-    <div id="adminPasswordModal" class="modal hidden">
-      <div class="modalCard">
-        <h3>관리자 비밀번호</h3>
-        <input id="adminPasswordModalInput" type="password" style="width: 100%; box-sizing: border-box" />
-        <div class="row" style="justify-content: flex-end">
-          <button id="adminPasswordCancelBtn" class="secondary">취소</button>
-          <button id="adminPasswordConfirmBtn">확인</button>
+    <dialog id="renameFolderDialog" class="note-dialog" aria-labelledby="renameFolderTitle" aria-describedby="renameFolderInfo">
+      <form id="renameFolderForm">
+        <h2 id="renameFolderTitle">폴더 이름 변경</h2>
+        <p id="renameFolderInfo"></p>
+        <label for="renameFolderInput">새 폴더 이름</label>
+        <input id="renameFolderInput" type="text" maxlength="80" autocomplete="off" aria-describedby="renameFolderError" autofocus />
+        <div id="renameFolderError" role="alert"></div>
+        <div class="row">
+          <button type="button" id="renameFolderCancel" class="secondary">취소</button>
+          <button type="submit" id="renameFolderSubmit">변경</button>
         </div>
-      </div>
-    </div>
+      </form>
+    </dialog>
 
     <div id="detailModal" class="modal hidden">
       <div class="modalCard">
@@ -547,6 +570,6 @@
     </div>
 
     <script src="./addons.js?v=notes2"></script>
-    <script type="module" src="./main.js?v=notes3"></script>
+    <script type="module" src="./main.js?v=notes4"></script>
   </body>
 </html>
