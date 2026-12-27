@@ -52,6 +52,7 @@ async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, be
         const pending = [];
         await callback({
           async get({ id }) {
+            assert.equal(pending.length, 0, 'Firestore requires all transaction reads before writes');
             const value = records[id];
             return { id, exists: () => !!value, data: () => value };
           },
@@ -81,7 +82,12 @@ async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, be
     el(id).dispatchEvent(new window.Event('input', { bubbles: true }));
   }
   function view(name) { el('noteViews').querySelector('[data-view="' + name + '"]').click(); }
-  return { window, el, records, emit, edit, select, writes, auth, authChanged, view, listeners };
+  function filterFolder(value) {
+    el('folderFilter').value = value;
+    assert.equal(el('folderFilter').value, value);
+    el('folderFilter').dispatchEvent(new window.Event('change'));
+  }
+  return { window, el, records, emit, edit, select, writes, auth, authChanged, view, listeners, filterFolder };
 }
 
 test('unrelated snapshots and note switches preserve an unsaved title and body', async t => {
@@ -356,7 +362,7 @@ test('expired notes cannot be restored and notes being purged disappear', async 
 });
 
 test('search covers title and body, and pinned notes and folders filter independently', async t => {
-  const { el, edit, view, records, emit, window } = await openEditor(t);
+  const { el, edit, view, records, emit, filterFolder } = await openEditor(t);
   Object.assign(records.b, { title: 'Flagged', content: 'Unique content', pinned: true, folder: 'R&D' });
   emit();
   assert.equal(el('noteList').querySelector('strong').textContent, 'Flagged');
@@ -367,10 +373,155 @@ test('search covers title and body, and pinned notes and folders filter independ
   view('pinned');
   assert.equal(el('noteList').children.length, 1);
   view('all');
-  el('folderFilter').value = '/R&D';
-  el('folderFilter').dispatchEvent(new window.Event('change'));
+  filterFolder('/R&D');
   assert.equal(el('noteList').children.length, 1);
   assert.equal(el('noteList').querySelector('button').getAttribute('aria-current'), 'true');
+});
+
+test('only named active folders can be removed and cancellation writes nothing', async t => {
+  const { el, emit, records, window, writes, view, filterFolder } = await openEditor(t);
+  records.a.folder = '설계';
+  records.b = { ...records.b, folder: '보관', trashedAt: timestamp() };
+  emit();
+  const button = el('deleteFolderBtn');
+  const unavailable = () => button.disabled || button.hidden;
+  assert.ok(unavailable());
+  assert.ok(![...el('folderFilter').options].some(option => option.value === '/보관'));
+  filterFolder('/');
+  assert.ok(unavailable());
+  filterFolder('/설계');
+  assert.ok(!unavailable());
+  window.confirm = t.mock.fn(() => false);
+  button.click();
+  await nextTurn();
+  assert.equal(window.confirm.mock.callCount(), 1);
+  assert.equal(el('folderFilter').value, '/설계');
+  assert.equal(records.a.folder, '설계');
+  view('trash');
+  filterFolder('/보관');
+  assert.ok(unavailable());
+  assert.equal(writes.length, 0);
+});
+
+test('removing a folder unfiles every exact match, including notes hidden by search and pins', async t => {
+  const { el, emit, edit, records, view, window, writes, filterFolder } = await openEditor(t);
+  Object.assign(records.a, { folder: 'R&D', pinned: true, attachments: [{ id: 'keep' }], revision: 8 });
+  records.b.folder = 'R&D';
+  records.c = { ...records.b, title: 'C', folder: 'R&D 2' };
+  records.d = { ...records.b, title: 'D', trashedAt: timestamp() };
+  const before = { ...records.a };
+  emit();
+  view('pinned');
+  filterFolder('/R&D');
+  edit('noteSearch', 'saved A');
+  assert.equal(el('noteList').children.length, 1);
+  window.confirm = t.mock.fn(() => true);
+  el('deleteFolderBtn').click();
+  await nextTurn();
+  assert.equal(window.confirm.mock.callCount(), 1);
+  const [prompt] = window.confirm.mock.calls[0].arguments;
+  for (const term of ['R&D', '2', '미분류']) assert.ok(prompt.includes(term));
+  assert.deepEqual(writes.map(w => w.path).sort(), ['notes/a', 'notes/b']);
+  for (const w of writes) assert.deepEqual(Object.keys(w.data).sort(), ['folder', 'revision']);
+  assert.deepEqual(records.a, { ...before, folder: '', revision: 9 });
+  assert.equal(records.b.folder, '');
+  assert.equal(records.b.revision, 1);
+  assert.equal(records.c.folder, 'R&D 2');
+  assert.equal(records.d.folder, 'R&D');
+  assert.equal(el('folderFilter').value, '');
+  assert.ok(![...el('folderFilter').options].some(o => o.value === '/R&D'));
+  assert.ok(![...el('folderList').options].some(o => o.value === 'R&D'));
+  view('all');
+  filterFolder('/');
+  assert.equal(el('noteList').children.length, 2);
+});
+
+test('saving a preexisting draft after folder removal keeps the edit without reviving the folder', async t => {
+  const { el, edit, emit, filterFolder, records, window } = await openEditor(t);
+  records.a.folder = '설계';
+  emit();
+  filterFolder('/설계');
+  edit('editor', 'Work in progress');
+  edit('messageInput', 'Keep message');
+  el('deleteFolderBtn').click();
+  await nextTurn();
+  assert.equal(records.a.content, 'saved A');
+  assert.equal(el('editor').value, 'Work in progress');
+  assert.equal(el('messageInput').value, 'Keep message');
+  assert.equal(el('folderInput').value, '');
+  window.confirm = t.mock.fn(() => false);
+  el('commitBtn').click();
+  await nextTurn();
+  assert.equal(window.confirm.mock.callCount(), 0);
+  assert.equal(records.a.content, 'Work in progress');
+  assert.equal(records.a.folder, '');
+});
+
+test('a different folder explicitly chosen in a draft survives removal of its original folder', async t => {
+  const { el, edit, emit, filterFolder, records, select } = await openEditor(t);
+  records.a.folder = records.b.folder = 'Old';
+  emit();
+  filterFolder('/Old');
+  select('B');
+  edit('folderInput', 'New');
+  select('A');
+  el('deleteFolderBtn').click();
+  await nextTurn();
+  assert.equal(records.b.folder, '');
+  select('B');
+  assert.equal(el('folderInput').value, 'New');
+  assert.equal(el('originalBtn').hidden, true);
+  el('commitBtn').click();
+  await nextTurn();
+  assert.equal(records.b.folder, 'New');
+});
+
+test('a concurrent move on transaction retry cancels the whole folder batch', async t => {
+  const beforeRetry = records => Object.assign(records.b, { folder: 'Another', revision: 2 });
+  const { el, emit, filterFolder, records, writes } = await openEditor(t, { beforeRetry });
+  records.b.folder = 'Old';
+  Object.assign(records.a, { folder: 'Old', revision: 1 });
+  emit();
+  filterFolder('/Old');
+  el('deleteFolderBtn').click();
+  await nextTurn();
+  assert.equal(records.a.folder, 'Old');
+  assert.equal(records.b.folder, 'Another');
+  assert.equal(records.b.revision, 2);
+  assert.equal(writes.length, 0);
+});
+
+test('repeat clicks and a filter change do not retarget a large folder deletion', async t => {
+  const { el, emit, records, writes, window, filterFolder } = await openEditor(t);
+  for (let i = 0; i < 51; i++) records['n' + i] = { ...records.a, folder: 'Large' };
+  records.b.folder = 'Keep';
+  emit();
+  filterFolder('/Large');
+  window.confirm = t.mock.fn(() => true);
+  el('deleteFolderBtn').click();
+  el('deleteFolderBtn').click();
+  await nextTurn();
+  assert.equal(writes.length, 50);
+  filterFolder('/Keep');
+  await nextTurn();
+  assert.equal(window.confirm.mock.callCount(), 1);
+  assert.equal(writes.length, 51);
+  assert.equal(new Set(writes.map(w => w.path)).size, 51);
+  assert.ok(!Object.values(records).some(n => n.folder === 'Large'));
+  assert.equal(records.b.folder, 'Keep');
+  assert.equal(el('folderFilter').value, '/Keep');
+  assert.equal(el('editor').value, 'saved B');
+});
+
+test('drafts without a server note do not leave a removable ghost folder', async t => {
+  const { el, emit, edit, records } = await openEditor(t);
+  records.a.folder = 'Local';
+  emit();
+  edit('editor', 'Saved only in this browser');
+  delete records.a;
+  emit();
+  assert.ok(![...el('folderFilter').options].some(o => o.value === '/Local'));
+  assert.equal(el('editor').value, 'Saved only in this browser');
 });
 
 test('the optional add-on integrates with live history and ChromeMail status text', async t => {

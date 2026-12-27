@@ -236,6 +236,22 @@ await check('legacy note upgrades and backup import metadata are accepted', asyn
   assert.equal((await get(user, imported)).fields.restoreKey.stringValue, 'fixture');
 });
 
+await check('only the owner can unfile two notes together, preserving history and attachments', async () => {
+  const before = await Promise.all([live, legacy, history, activeChunk].map(ref => get(user, ref)));
+  const moves = [live, legacy].map((ref, i) => {
+    const original = before[i].fields;
+    assert.equal(original.folder.stringValue, 'Work');
+    return put(ref, { folder:'', revision:Number(original.revision.integerValue) + 1 }, { patch:true });
+  });
+  await commit(other, moves, 403);
+  await commit(user, moves);
+  for (const [i, ref] of [live, legacy].entries()) {
+    assert.deepEqual((await get(user, ref)).fields, { ...before[i].fields, ...moves[i].update.fields });
+  }
+  assert.deepEqual(await get(user, history), before[2]);
+  assert.deepEqual(await get(user, activeChunk), before[3]);
+});
+
 await check('relay owner may delete only the confirmed unchanged parent, never an ordinary note', async () => {
   const { parent, child, envelope, entry } = delivered;
   const insert = (ref, data, field) => ({

@@ -311,6 +311,10 @@
       .noteList li.selected { outline-offset: -1px; }
       .sidebarControls { display: grid; gap: 8px; margin: 14px 0 10px; }
       .sidebarControls > * { width: 100%; min-width: 0; }
+      .folderControls { display: flex; align-items: stretch; }
+      #folderFilter { flex: 1; min-width: 0; text-overflow: ellipsis; }
+      #deleteFolderBtn { white-space: nowrap; }
+      #deleteFolderBtn:disabled { color: var(--text-muted); border-color: var(--border); background: transparent; }
       .compact { gap: 6px; }
       .compact button { padding: 7px 11px; font-size: 0.85rem; }
       .compact button[aria-pressed="true"] {
@@ -443,7 +447,10 @@
             </div>
             <div class="sidebarControls">
               <input id="noteSearch" type="search" placeholder="제목 또는 본문 검색" aria-label="제목 또는 본문 검색" />
-              <select id="folderFilter" aria-label="폴더 필터"><option value="">모든 폴더</option></select>
+              <div class="folderControls compact">
+                <select id="folderFilter" aria-label="폴더 필터"><option value="">모든 폴더</option></select>
+                <button type="button" id="deleteFolderBtn" class="danger" disabled>폴더 삭제</button>
+              </div>
               <div id="noteViews" class="row compact" role="group" aria-label="노트 보기">
                 <button class="secondary" data-view="all" aria-pressed="true">전체</button>
                 <button class="secondary" data-view="pinned" aria-pressed="false">★ 즐겨찾기</button>
@@ -540,6 +547,6 @@
     </div>
 
     <script src="./addons.js?v=notes2"></script>
-    <script type="module" src="./main.js?v=notes2"></script>
+    <script type="module" src="./main.js?v=notes3"></script>
   </body>
 </html>

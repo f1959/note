@@ -80,6 +80,7 @@ const detailModalDownloadBtn = document.getElementById('detailModalDownloadBtn')
 const detailModalCloseBtn = document.getElementById('detailModalCloseBtn');
 const noteSearch = document.getElementById('noteSearch');
 const folderFilter = document.getElementById('folderFilter');
+const deleteFolderBtn = document.getElementById('deleteFolderBtn');
 const folderList = document.getElementById('folderList');
 const folderInput = document.getElementById('folderInput');
 const pinNoteBtn = document.getElementById('pinNoteBtn');
@@ -97,7 +98,7 @@ let pendingCreatedId = null;
 let savingId = null;
 let copying = false;
 let pendingWrite = false;
-let trashBusy = false;
+let listBusy = false;
 let noteView = 'all';
 let draftUid = null;
 let storageFailed = false;
@@ -180,9 +181,21 @@ function visibleNotes() {
   });
 }
 
+function updateFolderAction() {
+  const folder = folderFilter.value.slice(1);
+  deleteFolderBtn.hidden = noteView === 'trash';
+  deleteFolderBtn.disabled = !folder || noteView === 'trash' || noteSelectionMode ||
+    listBusy || !!savingId || copying || newNoteBtn.disabled;
+  deleteFolderBtn.title = noteSelectionMode ? '선택 모드를 종료하세요.' :
+    folder ? '폴더 안의 노트를 미분류로 옮깁니다.' : '삭제할 폴더를 먼저 선택하세요.';
+}
+
 function refreshFolders() {
   const previous = folderFilter.value;
-  const folders = [...new Set(notes.map(note => note.folder).filter(Boolean))].sort();
+  // A folder is derived from saved notes. Trash retains its own labels for restoration.
+  const folders = [...new Set(notes
+    .filter(note => !note.localOnly && !!note.trashedAt === (noteView === 'trash'))
+    .map(note => note.folder).filter(Boolean))].sort();
   folderFilter.replaceChildren(new Option('모든 폴더', ''), new Option('미분류', '/'));
   folderList.replaceChildren();
   for (const name of folders) {
@@ -191,6 +204,7 @@ function refreshFolders() {
   }
   folderFilter.value = previous;
   if (folderFilter.selectedIndex < 0) folderFilter.value = '';
+  updateFolderAction();
 }
 
 function setView(view, clearSearch = false) {
@@ -255,11 +269,12 @@ function renderNotes() {
 }
 
 function updateSelectModeUi() {
+  updateFolderAction();
   toggleSelectModeBtn.textContent = noteSelectionMode ? '선택 취소' : '선택하기';
   if (!noteSelectionMode) selectedNoteIds.clear();
   bulkDeleteBtn.classList.toggle('hidden', !noteSelectionMode);
   bulkDeleteBtn.textContent = `선택 항목 휴지통으로 (${selectedNoteIds.size})`;
-  bulkDeleteBtn.disabled = trashBusy || !selectedNoteIds.size;
+  bulkDeleteBtn.disabled = listBusy || !selectedNoteIds.size;
 }
 
 function byUpdatedDesc(a, b) {
@@ -492,6 +507,7 @@ function hasConflict(note, draft) {
 }
 
 function updateEditorState() {
+  updateFolderAction();
   const note = getSelectedNote();
   const draft = drafts.get(selectedNoteId);
   const trash = !!note?.trashedAt;
@@ -499,14 +515,14 @@ function updateEditorState() {
   const readOnly = !note || trash;
   for (const field of [noteTitleInput, editor, folderInput, messageInput]) field.readOnly = readOnly;
   pinNoteBtn.disabled = readOnly;
-  commitBtn.disabled = readOnly || !!note?.localOnly || !!savingId || trashBusy;
+  commitBtn.disabled = readOnly || !!note?.localOnly || !!savingId || listBusy;
   commitBtn.hidden = trash;
   deleteNoteBtn.hidden = trash;
-  deleteNoteBtn.disabled = !note || !!savingId || trashBusy;
+  deleteNoteBtn.disabled = !note || !!savingId || listBusy;
   deleteNoteBtn.textContent = note?.localOnly ? '초안 버리기' : '휴지통으로';
   restoreNoteBtn.hidden = !trash;
-  restoreNoteBtn.disabled = !trash || !trashRemaining(note) || trashBusy;
-  saveCopyBtn.disabled = !note || copying || trashBusy || !!savingId || (trash && !trashRemaining(note));
+  restoreNoteBtn.disabled = !trash || !trashRemaining(note) || listBusy;
+  saveCopyBtn.disabled = !note || copying || listBusy || !!savingId || (trash && !trashRemaining(note));
   saveCopyBtn.textContent = trash && draft?.base ? '초안 사본 저장' : '사본으로 저장';
   originalBtn.hidden = !conflict;
   discardDraftBtn.hidden = !draft || !!note?.localOnly || trash;
@@ -627,28 +643,35 @@ async function createNote() {
 
 // Firestore may retry this callback. The expected version stays fixed across
 // retries, including after the user has confirmed a particular overwrite.
-async function transactNote(expected, stage) {
+async function transactNotes(expected, stage) {
   const currentSession = session;
   const uid = getUser()?.uid;
-  const ref = doc(db, 'notes', expected.id);
+  const refs = expected.map(note => doc(db, 'notes', note.id));
   return runTransaction(db, async tx => {
-    const snapshot = await tx.get(ref);
+    // Firestore requires every read to finish before the first write.
+    const snapshots = await Promise.all(refs.map(ref => tx.get(ref)));
     if (currentSession !== session || getUser()?.uid !== uid) throw new Error('계정이 변경되었습니다.');
-    const latest = snapshot.exists() && readNote(snapshot);
-    if (!latest || latest.ownerUid !== uid || !!latest.trashedAt !== !!expected.trashedAt ||
-        !sameVersion(latest, expected)) {
-      throw new Error('서버의 노트가 변경되어 작업을 중단했습니다. 최신 원본을 확인하거나 사본으로 저장하세요.');
+    for (const [i, snapshot] of snapshots.entries()) {
+      const latest = snapshot.exists() && readNote(snapshot);
+      if (!latest || latest.ownerUid !== uid || !!latest.trashedAt !== !!expected[i].trashedAt ||
+          !sameVersion(latest, expected[i])) {
+        throw new Error('서버의 노트가 변경되어 작업을 중단했습니다. 최신 원본을 확인하거나 사본으로 저장하세요.');
+      }
+      if (latest.trashedAt && !trashRemaining(latest)) throw new Error('7일이 지나 복원할 수 없습니다.');
     }
-    if (latest.trashedAt && !trashRemaining(latest)) throw new Error('7일이 지나 복원할 수 없습니다.');
-    stage(tx, ref);
+    refs.forEach((ref, i) => stage(tx, ref, expected[i]));
   });
+}
+
+function transactNote(expected, stage) {
+  return transactNotes([expected], stage);
 }
 
 async function commitCurrentNote() {
   const currentSession = session;
   const selected = getSelectedNote();
   const user = getUser();
-  if (!selected || selected.localOnly || selected.trashedAt || !user || savingId || trashBusy) return;
+  if (!selected || selected.localOnly || selected.trashedAt || !user || savingId || listBusy) return;
   const noteId = selected.id;
   rememberDraft();
   const conflict = hasConflict(selected, drafts.get(noteId));
@@ -732,7 +755,21 @@ async function tryWriteAdminCommit(entry) {
   }
 }
 
+// A folder-only move should neither discard edits nor put the note back in
+// the old folder on the next save. Keep explicit draft moves and real conflicts.
+function syncUnfiledDraft(note) {
+  if (note.localOnly || note.trashedAt || note.folder) return;
+  const draft = drafts.get(note.id);
+  const base = draft?.base;
+  if (!base?.folder || note.revision !== base.revision + 1 ||
+      !sameData(note, { ...base, folder: '' })) return;
+  if (draft.folder === base.folder) draft.folder = '';
+  draft.base = { ...noteFields(note), revision: note.revision };
+  storeDraft(note.id, draft);
+}
+
 function refreshList() {
+  for (const note of notes) syncUnfiledDraft(note);
   notes.sort(byUpdatedDesc);
   refreshFolders();
   const shown = visibleNotes();
@@ -741,15 +778,70 @@ function refreshList() {
   updateSelectModeUi();
 }
 
+async function deleteFolder() {
+  const currentSession = session;
+  const user = getUser();
+  const folder = folderFilter.value.slice(1);
+  if (!user || !folder || deleteFolderBtn.disabled || noteView === 'trash') return;
+  // Freeze the confirmed set, including matches hidden by search or favorites.
+  const targets = notes.filter(note => note.ownerUid === user.uid && !note.trashedAt &&
+    !note.localOnly && note.folder === folder);
+  if (!targets.length || !window.confirm(
+    `“${folder}” 폴더를 삭제할까요?\n\n검색과 즐겨찾기 필터에 관계없이 이 폴더의 노트 ${targets.length}개를 모두 미분류로 옮깁니다. 노트와 첨부 파일은 그대로 보관됩니다.`
+  )) return;
+
+  rememberDraft();
+  listBusy = true;
+  newNoteBtn.disabled = true;
+  updateEditorState();
+  updateSelectModeUi();
+  let moved = 0;
+  try {
+    const batchSize = 50;
+    for (let start = 0; start < targets.length; start += batchSize) {
+      const batch = targets.slice(start, start + batchSize);
+      setStatus(`미분류로 옮기는 중… ${moved}/${targets.length}`);
+      await transactNotes(batch, (tx, ref, note) => {
+        tx.update(ref, { folder: '', revision: note.revision + 1 });
+      });
+      if (currentSession !== session) return;
+      moved += batch.length;
+      rememberDraft();
+      // A listener can arrive before or after the transaction resolves.
+      const originals = new Map(batch.map(note => [note.id, note]));
+      notes = notes.map(note => {
+        const before = originals.get(note.id);
+        return before && !note.trashedAt && !note.localOnly && sameVersion(note, before)
+          ? { ...note, folder: '', revision: note.revision + 1 } : note;
+      });
+      refreshList();
+    }
+    const remaining = notes.some(note => !note.trashedAt && !note.localOnly && note.folder === folder);
+    setStatus(remaining ? `노트 ${moved}개를 옮겼습니다. 새로 추가된 노트가 있어 폴더가 남아 있습니다.` :
+      `“${folder}” 폴더를 삭제하고 노트 ${moved}개를 미분류로 옮겼습니다.`);
+  } catch (err) {
+    if (currentSession === session) {
+      setStatus((moved ? `노트 ${moved}개를 옮긴 후 중단했습니다. ` : '') + toKoreanErrorMessage(err), true);
+    }
+  } finally {
+    if (currentSession === session) {
+      listBusy = false;
+      newNoteBtn.disabled = false;
+      updateEditorState();
+      updateSelectModeUi();
+    }
+  }
+}
+
 async function changeTrash(targets, restore = false) {
   const currentSession = session;
   const user = getUser();
-  if (!targets.length || !user || trashBusy || savingId) return;
+  if (!targets.length || !user || listBusy || savingId) return;
   if (!restore && !window.confirm(targets.length === 1
     ? `"${targets[0].title}" 노트를 휴지통으로 옮길까요? 7일 후 영구 삭제됩니다.`
     : `선택한 노트 ${targets.length}개를 휴지통으로 옮길까요? 7일 후 영구 삭제됩니다.`)) return;
   rememberDraft();
-  trashBusy = true;
+  listBusy = true;
   updateEditorState();
   updateSelectModeUi();
   let count = 0;
@@ -786,7 +878,7 @@ async function changeTrash(targets, restore = false) {
     }
   } finally {
     if (currentSession === session) {
-      trashBusy = false;
+      listBusy = false;
       updateEditorState();
       updateSelectModeUi();
     }
@@ -1103,6 +1195,7 @@ function filterNotes() {
 }
 noteSearch.addEventListener('input', filterNotes);
 folderFilter.addEventListener('change', filterNotes);
+deleteFolderBtn.addEventListener('click', deleteFolder);
 originalBtn.addEventListener('click', () => {
   const note = getSelectedNote();
   if (note) openDetailModal('서버 원본', note.title + '\n\n' + note.content, 'original.txt');
@@ -1116,6 +1209,7 @@ saveCopyBtn.addEventListener('click', async () => {
   const fields = note.trashedAt && draft?.base ? draft : getDraft();
   copying = true;
   saveCopyBtn.disabled = true;
+  updateFolderAction();
   try {
     await createCopy({ ...fields, title: (fields.title.trim() || 'Untitled note') + ' (사본)' }, { sourceId: note.id });
   } catch (err) {
@@ -1144,12 +1238,16 @@ detailModalDownloadBtn.addEventListener('click', () => {
 newNoteBtn.addEventListener('click', async () => {
   const currentSession = session;
   newNoteBtn.disabled = true;
+  updateFolderAction();
   try {
     await createNote();
   } catch (err) {
     if (currentSession === session) setStatus(toKoreanErrorMessage(err), true);
   } finally {
-    if (currentSession === session) newNoteBtn.disabled = false;
+    if (currentSession === session) {
+      newNoteBtn.disabled = false;
+      updateFolderAction();
+    }
   }
 });
 
@@ -1208,7 +1306,7 @@ onAuthStateChanged(auth, async (user) => {
   savingId = null;
   pendingWrite = false;
   copying = false;
-  trashBusy = false;
+  listBusy = false;
   clearDrafts();
   setView('all', true);
   refreshFolders();
