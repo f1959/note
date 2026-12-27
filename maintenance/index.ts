@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.99.2';
-import { cleanNotes } from './firestore.ts';
+import { cleanNotes, countExpired } from './firestore.ts';
 
 const client = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
   { auth: { persistSession: false, autoRefreshToken: false } });
@@ -56,16 +56,9 @@ Deno.serve(async req => {
     try {
       const idToken = await login(account,mode==='provision');
       if (mode==='check') {
-        const base='https://firestore.googleapis.com/v1/projects/'+project+'/databases/(default)/documents:runQuery';
-        const checks = await Promise.all(['notes','audit_logs'].map(async name=>{
-          const fieldPath = name==='notes' ? 'trashedAt' : 'deletedAt';
-          const r=await fetch(base, {method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+idToken},
-            body:JSON.stringify({structuredQuery:{select:{fields:[{fieldPath:'__name__'}]},from:[{collectionId:name}],
-              where:{fieldFilter:{field:{fieldPath},op:'LESS_THAN_OR_EQUAL',value:{timestampValue:new Date(Date.now()-7*86400000-120000).toISOString()}}},limit:1}})});
-          const rows=await r.json();
-          return r.ok && Array.isArray(rows);
-        }));
-        return respond({authenticated:true,expiryQueries:checks}, checks.every(Boolean)?200:409);
+        const pending = await countExpired(project,idToken);
+        const checks = [pending.notes !== null, pending.audits !== null];
+        return respond({authenticated:true,expiryQueries:checks,pending}, checks.every(Boolean)?200:409);
       }
       return respond({provisioned:true});
     } catch(e) {

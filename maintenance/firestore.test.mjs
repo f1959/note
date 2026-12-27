@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanNotes } from './firestore.ts';
+import { cleanNotes, countExpired } from './firestore.ts';
 
 const root = 'projects/demo-note/databases/(default)/documents';
 const prefix = 'https://firestore.googleapis.com/v1/' + root;
@@ -9,6 +9,21 @@ const id = stringValue => ({ stringValue });
 const old = { trashedAt: daysAgo(8) };
 const audit = value => ({ deletedAt: daysAgo(8), noteId: id(value) });
 const run = () => cleanNotes('demo-note', 'fixture-token');
+
+test('count-only status distinguishes zero eligible notes from a failed audit query', async t => {
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, prefix + ':runAggregationQuery');
+    const {structuredQuery:q,aggregations} = JSON.parse(options.body).structuredAggregationQuery;
+    assert.deepEqual(aggregations, [{alias:'pending',count:{}}]);
+    const notes = q.from[0].collectionId === 'notes';
+    assert.equal(q.where.fieldFilter.field.fieldPath, notes ? 'trashedAt' : 'deletedAt');
+    assert.equal(q.where.fieldFilter.op, 'LESS_THAN_OR_EQUAL');
+    assert.ok(Date.parse(q.where.fieldFilter.value.timestampValue) <= Date.now() - 7 * 86400000 - 120000);
+    return notes ? Response.json([{result:{aggregateFields:{pending:{integerValue:'0'}}}}]) :
+      Response.json({error:{status:'PERMISSION_DENIED'}},{status:403});
+  });
+  assert.deepEqual(await countExpired('demo-note','fixture-token'),{notes:0,audits:null});
+});
 
 function mockFirestore(t, { denied = [], rejectDelete = '', bad = '' } = {}) {
   const docs = new Map(), deleted = [], paths = [], sizes = [];

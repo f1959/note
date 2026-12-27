@@ -10,6 +10,34 @@ const BATCH = 10;
 const MAX_DELETES = 300;
 const KEEP_MS = 7 * 86400000 + 120000;
 
+// Used only by the owner's on-demand check. Firestore returns counts, not
+// document names or bodies. Scheduled cleanup does not need a full count.
+export async function countExpired(project: string, idToken: string) {
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project) || !idToken) throw new Error('Invalid cleanup configuration');
+  const url = 'https://firestore.googleapis.com/v1/projects/' + project + '/databases/(default)/documents:runAggregationQuery';
+  const timestampValue = new Date(Date.now() - KEEP_MS).toISOString();
+  async function count(collectionId: string, fieldPath: string) {
+    const response = await fetch(url, {
+      method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer ' + idToken},
+      redirect:'error', signal:AbortSignal.timeout(12000),
+      body:JSON.stringify({structuredAggregationQuery:{
+        structuredQuery:{from:[{collectionId}],where:{fieldFilter:{
+          field:{fieldPath},op:'LESS_THAN_OR_EQUAL',value:{timestampValue}
+        }}},
+        aggregations:[{alias:'pending',count:{}}]
+      }})
+    });
+    if (!response.ok) return null;
+    const rows = await response.json();
+    if (!Array.isArray(rows)) return null;
+    const results = rows.filter(row => row.result);
+    const value = results[0]?.result?.aggregateFields?.pending?.integerValue;
+    return results.length === 1 && /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+  }
+  const [notes,audits] = await Promise.all([count('notes','trashedAt'), count('audit_logs','deletedAt')]);
+  return {notes,audits};
+}
+
 function validId(id: unknown): id is string {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{1,1500}$/.test(id) && !/^__.*__$/.test(id);
 }
