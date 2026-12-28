@@ -1,8 +1,11 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.4/firebase-app.js';
 import {
+  EmailAuthProvider,
   getAuth,
+  reauthenticateWithCredential,
   signInWithEmailAndPassword,
   signOut,
+  updatePassword,
   onAuthStateChanged
 } from 'https://www.gstatic.com/firebasejs/10.12.4/firebase-auth.js';
 import {
@@ -46,6 +49,18 @@ const emailInput = document.getElementById('emailInput');
 const passwordInput = document.getElementById('passwordInput');
 const loginBtn = document.getElementById('loginBtn');
 const loginStatus = document.getElementById('loginStatus');
+const accountName = document.getElementById('accountName');
+const passwordBtn = document.getElementById('passwordBtn');
+const passwordDialog = document.getElementById('passwordDialog');
+const passwordForm = document.getElementById('passwordForm');
+const passwordAccount = document.getElementById('passwordAccount');
+const passwordHelp = document.getElementById('passwordHelp');
+const currentPassword = document.getElementById('currentPassword');
+const newPassword = document.getElementById('newPassword');
+const confirmPassword = document.getElementById('confirmPassword');
+const passwordError = document.getElementById('passwordError');
+const passwordCancel = document.getElementById('passwordCancel');
+const passwordSubmit = document.getElementById('passwordSubmit');
 
 const noteList = document.getElementById('noteList');
 const noteTitleInput = document.getElementById('noteTitleInput');
@@ -95,6 +110,8 @@ const viewButtons = document.querySelectorAll('#noteViews [data-view]');
 let notes = [];
 let selectedNoteId = null;
 let session = 0;
+let signedInUid = null;
+let passwordRequest = null;
 let pendingCreatedId = null;
 let savingId = null;
 let copying = false;
@@ -1154,6 +1171,119 @@ function closeDetailModal() {
   detailModal.classList.add('hidden');
 }
 
+function displayAccount(email) {
+  return email.endsWith('@' + EMAIL_DOMAIN) ? email.split('@')[0] : email;
+}
+
+function setPasswordBusy(busy) {
+  passwordSubmit.disabled = passwordCancel.disabled = busy;
+  currentPassword.readOnly = newPassword.readOnly = confirmPassword.readOnly = busy;
+  passwordSubmit.textContent = busy ? '변경 중…' : '변경하기';
+}
+
+function clearPasswordForm() {
+  passwordRequest = null;
+  passwordForm.reset();
+  passwordAccount.value = '';
+  passwordHelp.textContent = '';
+  passwordError.textContent = '';
+  setPasswordBusy(false);
+}
+
+function closePasswordDialog() {
+  clearPasswordForm();
+  if (passwordDialog.open) passwordDialog.close();
+}
+
+passwordBtn.addEventListener('click', () => {
+  const user = getUser();
+  if (!user?.email || passwordDialog.open || user.uid !== signedInUid) return;
+  clearPasswordForm();
+  // Bind both Auth operations to this signed-in user, including for administrators.
+  passwordRequest = { session, user, uid: user.uid, email: user.email };
+  passwordAccount.value = user.email;
+  passwordHelp.textContent = `“${displayAccount(user.email)}” 계정의 비밀번호를 변경합니다. 이메일 인증은 필요하지 않습니다.`;
+  passwordDialog.showModal();
+  currentPassword.focus();
+});
+passwordCancel.addEventListener('click', closePasswordDialog);
+passwordDialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  if (!passwordSubmit.disabled) closePasswordDialog();
+});
+passwordDialog.addEventListener('close', () => {
+  if (!passwordDialog.open) clearPasswordForm();
+});
+window.addEventListener('pagehide', () => {
+  if (passwordDialog.open) closePasswordDialog();
+});
+passwordForm.addEventListener('input', () => { passwordError.textContent = ''; });
+
+function isCurrentPasswordRequest(request) {
+  if (!request || request !== passwordRequest || !passwordDialog.open) return false;
+  if (request.session === session && request.user === getUser() &&
+      request.uid === request.user.uid && request.email === request.user.email) return true;
+  closePasswordDialog();
+  return false;
+}
+
+function passwordFailure(code, updating) {
+  if (code === 'auth/network-request-failed') return updating
+    ? '연결이 끊겨 변경 여부를 확인하지 못했습니다. 시크릿 창에서 새 비밀번호로 로그인을 확인하세요.'
+    : '네트워크 연결을 확인하고 다시 시도하세요.';
+  if (code === 'auth/too-many-requests') return '요청이 너무 많습니다. 잠시 후 다시 시도하세요.';
+  if (['auth/wrong-password', 'auth/invalid-credential', 'auth/invalid-login-credentials'].includes(code))
+    return '현재 비밀번호를 확인하세요.';
+  if (['auth/weak-password', 'auth/password-does-not-meet-requirements'].includes(code))
+    return '새 비밀번호가 보안 기준을 충족하지 않습니다. 더 긴 비밀번호를 사용하세요.';
+  if (['auth/requires-recent-login', 'auth/user-token-expired', 'auth/invalid-user-token', 'auth/user-mismatch'].includes(code))
+    return '로그인 상태가 변경되었습니다. 초안을 저장한 뒤 다시 로그인하세요.';
+  return '비밀번호를 변경하지 못했습니다. 잠시 후 다시 시도하세요.';
+}
+
+passwordForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const request = passwordRequest;
+  if (passwordSubmit.disabled || !isCurrentPasswordRequest(request)) return;
+  const next = newPassword.value;
+  function invalid(field, message) {
+    passwordError.textContent = message;
+    field.focus();
+  }
+  if (!currentPassword.value) return invalid(currentPassword, '현재 비밀번호를 입력하세요.');
+  if (!next.trim() || [...next].length < 6) return invalid(newPassword, '새 비밀번호를 6자 이상 입력하세요.');
+  if (next === currentPassword.value) return invalid(newPassword, '현재 비밀번호와 다른 비밀번호를 입력하세요.');
+  const id = request.email.split('@')[0].toLowerCase();
+  if ([id, request.email.toLowerCase()].includes(next.trim().toLowerCase()))
+    return invalid(newPassword, '아이디나 이메일과 다른 비밀번호를 입력하세요.');
+  if (next !== confirmPassword.value) return invalid(confirmPassword, '새 비밀번호가 일치하지 않습니다.');
+
+  let updating = false;
+  setPasswordBusy(true);
+  passwordError.textContent = '';
+  try {
+    const credential = EmailAuthProvider.credential(request.email, currentPassword.value);
+    const verified = await reauthenticateWithCredential(request.user, credential);
+    if (!isCurrentPasswordRequest(request)) return;
+    if (verified.user.uid !== request.uid) {
+      closePasswordDialog();
+      setStatus('계정이 변경되어 비밀번호 변경을 중단했습니다.', true);
+      return;
+    }
+    updating = true;
+    await updatePassword(request.user, next);
+    if (!isCurrentPasswordRequest(request)) return;
+    closePasswordDialog();
+    setStatus('비밀번호를 변경했습니다. 다음 로그인부터 새 비밀번호를 사용하세요.');
+  } catch (error) {
+    if (!isCurrentPasswordRequest(request)) return;
+    passwordForm.reset();
+    passwordAccount.value = request.email;
+    setPasswordBusy(false);
+    invalid(currentPassword, passwordFailure(error?.code, updating));
+  }
+});
+
 document.getElementById('loginForm').addEventListener('submit', async event => {
   event.preventDefault();
   if (loginBtn.disabled) return;
@@ -1344,6 +1474,10 @@ try {
 
 onAuthStateChanged(auth, async (user) => {
   const currentSession = ++session;
+  signedInUid = user?.uid || null;
+  closePasswordDialog();
+  accountName.textContent = '';
+  passwordBtn.disabled = true;
   renamePlan = null;
   if (renameFolderDialog.open) renameFolderDialog.close();
   renameFolderInput.value = '';
@@ -1388,6 +1522,8 @@ onAuthStateChanged(auth, async (user) => {
     startNotesListener();
     startAdminListeners();
 
+    accountName.textContent = displayAccount(user.email || '');
+    passwordBtn.disabled = !user.email;
     showApp();
     setStatus('Connected.');
   } catch (err) {

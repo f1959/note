@@ -4,7 +4,9 @@ GitHub Pages에서 실행하는 개인 노트입니다. Firebase Authentication�
 
 ## 노트 사용법
 
-- **로그인** — 일반 사용자와 관리자 모두 ID 또는 이메일과 현재 Firebase 비밀번호를 입력합니다. ID만 입력한 경우 이메일 주소에 `@f1959.com`을 붙입니다. 비밀번호를 자동으로 채우거나 가입시키지 않습니다. 화면 업데이트는 계정 비밀번호를 변경하거나 다른 기기의 로그인 세션을 종료하지 않습니다.
+- **로그인** — 일반 사용자와 관리자 모두 ID 또는 이메일과 현재 Firebase 비밀번호를 입력합니다. ID만 입력한 경우 `@f1959.com`을 붙여 로그인 식별자로 사용합니다. 신규 가입은 닫혀 있습니다.
+- **비밀번호 변경** — 로그인 후 상단의 아이디를 확인하고 **비밀번호 변경**을 누르세요. 현재 비밀번호, 새 비밀번호, 새 비밀번호 확인을 입력한 뒤 **변경하기**를 누릅니다. 이메일 수신 없이 현재 계정을 다시 인증합니다. 관리자도 자신의 비밀번호만 변경할 수 있습니다. 새 비밀번호는 현재 비밀번호, 아이디, 이메일과 다르게 설정하세요. 같은 계정으로 다른 기기나 ZIP 전송 도구에 로그인할 때도 새 비밀번호를 사용하세요.
+- **비밀번호를 잊은 경우** — 현재 비밀번호를 모르면 이 화면에서 변경할 수 없습니다. 실제로 메일을 받을 수 없는 로그인 식별자에는 재설정 메일을 보내지 마세요. 프로젝트 관리자는 본인 확인을 거쳐 기존 계정의 UID를 보존하는 복구 방식을 사용하세요.
 - **찾기와 정리** — 제목과 본문을 검색하고 폴더, 미분류, 즐겨찾기로 좁힐 수 있습니다. 편집창에서 폴더를 입력하거나 별표를 선택한 뒤 **Commit changes**로 저장하세요.
 - **폴더 이름 변경** — 왼쪽에서 폴더를 고르고 **이름 변경**을 누르세요. 해당 노트 수를 확인한 뒤 새 이름을 입력하고 **변경**을 누릅니다. 빈 이름, 80자를 넘는 이름, 사용 중인 폴더 이름, ‘모든 폴더’와 ‘미분류’는 사용할 수 없습니다.
 - **폴더 삭제** — 왼쪽 폴더 필터에서 폴더를 고르고 **폴더 삭제**를 누르세요. 확인하면 해당 폴더의 모든 활성 노트가 **미분류**로 이동합니다.
@@ -23,11 +25,13 @@ JSON 가져오기에서 목록과 중복 제외 수를 확인하고 **새 노트
 
 ## 배포
 
-1. Firebase에서 이메일/비밀번호 로그인을 켜고 계정과 기본 Firestore 데이터베이스를 준비합니다. [main.js](main.js)의 `firebaseConfig`, `EMAIL_DOMAIN`, `ADMIN_EMAILS`와 [firestore.rules](firestore.rules)의 관리자 조건을 확인합니다.
+1. Firebase에서 이메일/비밀번호 로그인을 켜고 계정과 기본 Firestore 데이터베이스를 준비합니다. [main.js](main.js)의 `firebaseConfig`, `EMAIL_DOMAIN`, `ADMIN_EMAILS`와 [firestore.rules](firestore.rules)의 관리자 조건을 확인합니다. 기존 계정만 사용하려면 [Authentication 설정](https://firebase.google.com/docs/auth/users)의 **User actions**에서 **Enable create (sign-up)**을 끕니다. 설정은 사이트 배포와 별개입니다.
 2. 아래 순서로 정리 계정을 준비하고 Firestore 규칙을 게시합니다. GitHub Pages는 `main` 브랜치의 루트에서 [index.html](index.html), [main.js](main.js), [addons.js](addons.js), [addons.css](addons.css)를 함께 제공합니다. `server.js`와 `public/`은 별도 편집기입니다.
 3. 일반 계정의 저장·복원, 관리자 조회와 예약 작업의 권한 검사를 확인한 후 예약을 활성화합니다.
 
 ### File과 공유하는 정리 작업
+
+이미 등록한 정리 계정은 신규 가입을 차단해도 기존 UID를 사용합니다. 계정을 삭제하거나 다시 생성하지 마세요. 아래의 최초 구성 절차에서 신규 가입이 차단된 경우, 관리자가 정리 계정을 먼저 등록하고 Vault에 해당 계정의 로그인 정보를 설정한 뒤 연결합니다. 기존 설치에 최초 구성 명령을 다시 실행할 필요는 없습니다.
 
 1. [File 마이그레이션](https://github.com/f1959/file/tree/main/supabase/migrations)에서 `delivery`와 `retention_setup`을 순서대로 적용합니다. 대상 프로젝트 및 `file_ops.dispatch`의 함수 주소를 확인합니다. 호출 키와 정리 계정 비밀번호는 Supabase Vault에 둡니다.
 2. [maintenance/index.ts](maintenance/index.ts)와 [maintenance/firestore.ts](maintenance/firestore.ts)를 Supabase Edge Function `retention-worker`로 함께 배포합니다. 배포본의 `project`를 확인하고 `__FIREBASE_WEB_KEY__`를 Firebase 웹 앱의 `apiKey`로 바꿉니다. 함수는 `verify_jwt=false`로 배포하고 Vault의 전용 Bearer 키를 서버에서 검증합니다. 서비스 역할 키와 로그인 정보는 Pages나 저장소에 넣지 않습니다.

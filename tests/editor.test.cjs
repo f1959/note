@@ -11,7 +11,7 @@ const html = read('index.html');
 const script = read('main.js').replace(/^import\s*\{[^}]*\}\s*from\s*'https:[^']+';/gm, '');
 
 const timestamp = (ms = Date.now()) => ({ toDate: () => new Date(ms) });
-async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, beforeRetry, addons } = {}) {
+async function openEditor(t, { emitOnCreate = true, uid = 'u1', email = 'a@example.org', storage = {}, beforeRetry, addons } = {}) {
   const { window } = new JSDOM(html, { runScripts: 'outside-only', url: 'https://notes.invalid/' });
   t.after(() => window.close());
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -23,8 +23,10 @@ async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, be
   if (addons === true) window.eval(read('addons.js'));
   else if (addons) window.installNoteAddons = addons;
   const el = id => window.document.getElementById(id);
-  const auth = { currentUser: uid ? { uid, email: 'a@example.org' } : null };
+  const auth = { currentUser: uid ? { uid, email } : null };
   const signIn = t.mock.fn(async () => {});
+  const reauthenticate = t.mock.fn(async user => ({ user }));
+  const changePassword = t.mock.fn(async () => {});
   const records = { a: { title: 'A', content: 'saved A', ownerUid: uid }, b: { title: 'B', content: 'saved B', ownerUid: uid } };
   const listeners = new Map();
   const writes = [];
@@ -36,8 +38,10 @@ async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, be
     Timestamp: { fromDate: d => timestamp(+d) }, getDoc() {},
     initializeApp() {}, getAuth: () => auth, getFirestore: () => ({}),
     signInWithEmailAndPassword: signIn,
+    EmailAuthProvider: { credential: (email, password) => ({ email, password }) },
+    reauthenticateWithCredential: reauthenticate, updatePassword: changePassword,
     onAuthStateChanged(_, listener) { authChanged = listener; },
-    getDocs: async () => ({ empty: false }),
+    getDocs: async () => ({ empty: false, docs: [] }),
     collection: (_, ...parts) => parts.join('/'),
     doc(ref, ...parts) {
       const path = parts.length ? parts.join('/') : ref === 'notes' ? 'notes/new' : ref + '/entry' + (++generated);
@@ -94,7 +98,7 @@ async function openEditor(t, { emitOnCreate = true, uid = 'u1', storage = {}, be
     assert.equal(el('folderFilter').value, value);
     el('folderFilter').dispatchEvent(new window.Event('change'));
   }
-  return { window, el, records, emit, edit, select, writes, auth, authChanged, signIn, view, listeners, filterFolder };
+  return { window, el, records, emit, edit, select, writes, auth, authChanged, signIn, reauthenticate, changePassword, view, listeners, filterFolder };
 }
 
 test('login requires an explicit password even when the form is submitted without native validation', async t => {
@@ -175,6 +179,171 @@ test('failed logins clear the password, allow retry and hide account-specific Fi
   }
   assert.equal(signIn.mock.callCount(), 2);
   assert.equal(messages[0], messages[1]);
+});
+
+function enterPasswordFields(el, current, next, confirm = next) {
+  el('currentPassword').value = current;
+  el('newPassword').value = next;
+  el('confirmPassword').value = confirm;
+}
+
+function verifyClearedPasswords(el) {
+  for (const id of ['currentPassword', 'newPassword', 'confirmPassword']) assert.equal(el(id).value, '');
+}
+
+for (const id of ['ordinary', 'admin']) {
+  test(id + ' changes only their own password after reauthentication and keeps unsaved work', async t => {
+    const email = id + '@f1959.com';
+    const { el, edit, window, auth, changePassword, reauthenticate, signIn, writes } = await openEditor(t, { email });
+    edit('editor', 'Draft must remain');
+    const storage = JSON.stringify(window.localStorage);
+    assert.equal(el('accountName').textContent, id);
+    el('passwordBtn').click();
+    assert.ok(el('passwordDialog').open);
+    assert.ok(el('passwordHelp').textContent.includes(id));
+    assert.equal(el('passwordAccount').value, email);
+    assert.equal(el('passwordAccount').readOnly, true);
+    assert.equal(el('currentPassword').autocomplete, 'current-password');
+    assert.equal(el('newPassword').autocomplete, 'new-password');
+    for (const field of ['currentPassword', 'newPassword', 'confirmPassword']) {
+      assert.equal(el(field).type, 'password');
+      assert.ok(el(field).required);
+    }
+    el('passwordAccount').value = 'unrelated@example.org';
+    const old = '  Old fixture  ', next = '  새 암호 Fixture  ';
+    enterPasswordFields(el, old, next);
+    el('passwordSubmit').click();
+    await nextTurn();
+    assert.equal(reauthenticate.mock.callCount(), 1);
+    const [verifiedAccount, credential] = reauthenticate.mock.calls[0].arguments;
+    assert.equal(verifiedAccount, auth.currentUser);
+    assert.equal(credential.email, email);
+    assert.equal(credential.password, old);
+    assert.equal(changePassword.mock.callCount(), 1);
+    const [updatedAccount, updatedValue] = changePassword.mock.calls[0].arguments;
+    assert.equal(updatedAccount, auth.currentUser);
+    assert.equal(updatedValue, next);
+    assert.equal(signIn.mock.callCount(), 0);
+    assert.equal(writes.length, 0);
+    assert.equal(JSON.stringify(window.localStorage), storage);
+    assert.equal(el('editor').value, 'Draft must remain');
+    assert.equal(el('passwordDialog').open, false);
+    assert.match(el('appStatus').textContent, /비밀번호를 변경했습니다/);
+    verifyClearedPasswords(el);
+  });
+}
+
+test('empty, repeated, short, identifier-based and mistyped password changes never reach Firebase', async t => {
+  const { el, reauthenticate, changePassword } = await openEditor(t, { email: 'ordinary@f1959.com' });
+  el('passwordBtn').click();
+  for (const [current, next, confirm] of [
+    ['','New fixture'], ['Old fixture',''], ['Old fixture','       '], ['Old fixture','short'],
+    ['Old fixture','Old fixture'], ['Old fixture','Ordinary'], ['Old fixture','ordinary@f1959.com'],
+    ['Old fixture','New fixture','New fixture ']
+  ]) {
+    enterPasswordFields(el, current, next, confirm);
+    el('passwordSubmit').click();
+    assert.ok(!el('passwordForm').checkValidity() || el('passwordError').textContent);
+    assert.equal(el('passwordDialog').open, true);
+  }
+  await nextTurn();
+  assert.equal(reauthenticate.mock.callCount(), 0);
+  assert.equal(changePassword.mock.callCount(), 0);
+});
+
+test('cancel, escape, page exit and logout clear all password fields without changing credentials', async t => {
+  const { el, window, auth, authChanged, reauthenticate, changePassword } = await openEditor(t);
+  for (const exit of ['cancel', 'escape', 'pagehide', 'logout']) {
+    el('passwordBtn').click();
+    verifyClearedPasswords(el);
+    enterPasswordFields(el, 'Old fixture', 'New fixture');
+    if (exit === 'cancel') el('passwordCancel').click();
+    if (exit === 'escape') el('passwordDialog').dispatchEvent(new window.Event('cancel', { cancelable: true }));
+    if (exit === 'pagehide') window.dispatchEvent(new window.Event('pagehide'));
+    if (exit === 'logout') {
+      auth.currentUser = null;
+      await authChanged(null);
+    }
+    assert.equal(el('passwordDialog').open, false);
+    verifyClearedPasswords(el);
+    assert.equal(el('passwordAccount').value, '');
+  }
+  assert.equal(el('accountName').textContent, '');
+  assert.ok(el('passwordBtn').disabled);
+  assert.equal(reauthenticate.mock.callCount(), 0);
+  assert.equal(changePassword.mock.callCount(), 0);
+});
+
+test('reauthentication failure cannot update, clears secrets, masks details, and allows another attempt', async t => {
+  const { el, reauthenticate, changePassword } = await openEditor(t);
+  const failure = Object.assign(new Error('private provider detail'), {code:'auth/invalid-credential'});
+  reauthenticate.mock.mockImplementationOnce(async () => { throw failure; });
+  el('passwordBtn').click();
+  enterPasswordFields(el, 'Old fixture', 'New fixture');
+  el('passwordSubmit').click();
+  await nextTurn();
+  assert.match(el('passwordError').textContent, /현재 비밀번호/);
+  assert.doesNotMatch(el('passwordError').textContent, /private|fixture|auth\//);
+  assert.ok(el('passwordDialog').open);
+  assert.equal(changePassword.mock.callCount(), 0);
+  verifyClearedPasswords(el);
+  enterPasswordFields(el, 'Right fixture', 'New fixture');
+  el('passwordSubmit').click();
+  await nextTurn();
+  assert.equal(changePassword.mock.callCount(), 1);
+});
+
+test('duplicate submits, escape during a request, and network uncertainty never cause a second write', async t => {
+  const { el, window, reauthenticate, changePassword } = await openEditor(t);
+  const pending = Promise.withResolvers();
+  changePassword.mock.mockImplementation(() => pending.promise);
+  el('passwordBtn').click();
+  enterPasswordFields(el, 'Old fixture', 'New fixture');
+  el('passwordSubmit').click();
+  el('passwordForm').dispatchEvent(new window.Event('submit', {cancelable:true}));
+  await nextTurn();
+  assert.ok(el('passwordCancel').disabled && el('passwordSubmit').disabled);
+  el('passwordDialog').dispatchEvent(new window.Event('cancel', {cancelable:true}));
+  assert.ok(el('passwordDialog').open);
+  pending.reject(Object.assign(new Error('detail'),{code:'auth/network-request-failed'}));
+  await nextTurn();
+  assert.equal(reauthenticate.mock.callCount(), 1);
+  assert.equal(changePassword.mock.callCount(), 1);
+  assert.match(el('passwordError').textContent, /변경 여부를 확인하지 못했습니다/);
+  assert.ok(!el('passwordCancel').disabled);
+  verifyClearedPasswords(el);
+});
+
+test('a different account or a new session during reauthentication cancels the pending password change', async t => {
+  const { auth, authChanged, el, reauthenticate, changePassword } = await openEditor(t);
+  const first = auth.currentUser;
+  const pending = Promise.withResolvers();
+  reauthenticate.mock.mockImplementation(() => pending.promise);
+  el('passwordBtn').click();
+  enterPasswordFields(el, 'Old fixture', 'New fixture');
+  el('passwordSubmit').click();
+  auth.currentUser = { uid: 'other', email: 'other@example.org' };
+  await authChanged(auth.currentUser);
+  assert.ok(!el('passwordDialog').open);
+  verifyClearedPasswords(el);
+  el('passwordBtn').click();
+  pending.resolve({ user: first });
+  await nextTurn();
+  assert.equal(changePassword.mock.callCount(), 0);
+  assert.ok(el('passwordDialog').open);
+  assert.equal(el('passwordAccount').value, 'other@example.org');
+});
+
+test('reauthentication returning a different UID never updates a password', async t => {
+  const { el, reauthenticate, changePassword } = await openEditor(t);
+  reauthenticate.mock.mockImplementation(async () => ({ user: { uid: 'other' } }));
+  el('passwordBtn').click();
+  enterPasswordFields(el, 'Old fixture', 'New fixture');
+  el('passwordSubmit').click();
+  await nextTurn();
+  assert.equal(changePassword.mock.callCount(), 0);
+  assert.equal(el('passwordDialog').open, false);
+  verifyClearedPasswords(el);
 });
 
 test('unrelated snapshots and note switches preserve an unsaved title and body', async t => {
